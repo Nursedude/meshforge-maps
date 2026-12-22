@@ -146,6 +146,13 @@ class MeshForgeHTTPServer(ThreadingHTTPServer):
         self.context = context or MapServerContext()
 
 
+def mqtt_live_state(stats: Dict[str, Any]) -> str:
+    """connected / disconnected (trying) / stopped, from the subscriber's stats."""
+    if not stats["running"]:
+        return "stopped"
+    return "connected" if stats["connected"] else "disconnected"
+
+
 class MapRequestHandler(SimpleHTTPRequestHandler):
     """HTTP request handler for MeshForge Maps.
 
@@ -1585,7 +1592,7 @@ class MapRequestHandler(SimpleHTTPRequestHandler):
         mqtt_nodes = 0
         if aggregator and aggregator.mqtt_subscriber:
             mqtt_stats = aggregator.mqtt_subscriber.get_stats()
-            mqtt_status = "connected" if mqtt_stats["running"] else "stopped"
+            mqtt_status = mqtt_live_state(mqtt_stats)
             mqtt_nodes = mqtt_stats["node_count"]
 
         start_time = self._ctx.start_time

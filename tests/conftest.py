@@ -1,7 +1,24 @@
 """Shared fixtures for meshforge-maps test suite."""
 
-import pytest
+import socket
 from unittest.mock import patch
+
+import pytest
+
+
+def _loopback_only(real):
+    """No test reaches the internet: the suite used to log in to the public
+    MQTT broker about 15 times a run, from whatever address ran it."""
+    def getaddrinfo(host, *args, **kwargs):
+        name = host.decode() if isinstance(host, bytes) else host
+        if name in (None, "", "localhost", "0.0.0.0", "::", "::1") or str(name).startswith("127."):
+            return real(host, *args, **kwargs)
+        raise socket.gaierror(socket.EAI_NONAME, f"tests are offline: {name}")
+    return getaddrinfo
+
+
+# For the whole session: a subscriber thread can outlive the test that made it.
+socket.getaddrinfo = _loopback_only(socket.getaddrinfo)
 
 
 @pytest.fixture(autouse=True)

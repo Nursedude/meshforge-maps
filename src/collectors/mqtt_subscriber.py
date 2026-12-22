@@ -24,6 +24,7 @@ import json
 import logging
 import math
 import socket
+import ssl
 import struct
 import threading
 import time
@@ -529,6 +530,7 @@ class MQTTSubscriber:
         self._running = threading.Event()
         self._stop_event = threading.Event()
         self._connected = threading.Event()
+        self._last_error: Optional[str] = None  # a word, for /api/status
         self._stats_lock = threading.Lock()
         self._messages_received: int = 0
         self._decrypt_skipped: int = 0
@@ -579,16 +581,20 @@ class MQTTSubscriber:
             # Enable TLS for encrypted broker connections
             if self._tls:
                 try:
-                    import ssl
                     self._client.tls_set(cert_reqs=ssl.CERT_REQUIRED,
                                          tls_version=ssl.PROTOCOL_TLS_CLIENT)
-                    logger.info("MQTT TLS enabled for %s:%d", self._broker, self._port)
                 except Exception as e:
-                    logger.warning("MQTT TLS setup failed: %s (continuing without TLS)", e)
+                    # Asked for TLS: no connection beats one in the clear.
+                    self._last_error = "tls_setup_failed"
+                    logger.error("MQTT TLS setup failed, not connecting to %s: %s",
+                                 self._broker, e)
+                    return False
+                logger.info("MQTT TLS enabled for %s:%d", self._broker, self._port)
 
             self._client.on_connect = self._on_connect
             self._client.on_message = self._on_message
             self._client.on_disconnect = self._on_disconnect
+            self._client.on_connect_fail = self._on_connect_fail
 
             self._running.set()
             self._thread = threading.Thread(
@@ -639,6 +645,11 @@ class MQTTSubscriber:
         self._stop_event.clear()
         logger.info("MQTT subscriber stopped")
 
+    def link_status(self) -> Dict[str, Any]:
+        """Is the broker connected, encrypted, and if not connected, why."""
+        return {"connected": self._connected.is_set(), "tls": bool(self._tls),
+                "last_error": self._last_error}
+
     def get_stats(self) -> Dict[str, Any]:
         """Return MQTT subscriber statistics (upstream: monitoring integration)."""
         with self._stats_lock:
@@ -649,7 +660,7 @@ class MQTTSubscriber:
             "broker": self._broker,
             "port": self._port,
             "topic": self._topic,
-            "connected": self._connected.is_set(),
+            **self.link_status(),
             "running": self._running.is_set(),
             "has_credentials": self._username is not None,
             "messages_received": messages,
@@ -686,6 +697,16 @@ class MQTTSubscriber:
             except Exception as e:
                 if not self._running.is_set():
                     break
+                # Whatever left loop_forever, nothing is being received now.
+                self._connected.clear()
+                if isinstance(e, ssl.SSLCertVerificationError):
+                    self._last_error = "bad_certificate"
+                elif isinstance(e, ssl.SSLError):
+                    self._last_error = "tls_failed"
+                elif isinstance(e, OSError):
+                    self._last_error = "no_answer"
+                else:
+                    self._last_error = "client_error"  # e.g. a topic paho rejects
                 delay = strategy.next_delay()
                 logger.warning(
                     "MQTT connection lost: %s, reconnecting in %.1fs (attempt %d)",
@@ -705,6 +726,13 @@ class MQTTSubscriber:
 
     def _on_connect(self, client: Any, userdata: Any, flags: Any,
                     rc: Any, *args: Any) -> None:
+        # paho calls this for a refused login too (v2 ReasonCode, v1 int)
+        if getattr(rc, "is_failure", rc != 0):
+            self._connected.clear()
+            self._last_error = "refused"
+            logger.warning("MQTT %s refused the connection: %s", self._broker, rc)
+            return
+        self._last_error = None
         self._connected.set()
         logger.info("MQTT connected to %s (rc=%s), store has %d nodes",
                     self._broker, rc, self._store.node_count)
@@ -723,10 +751,16 @@ class MQTTSubscriber:
             client.subscribe(json_topic)
             logger.info("MQTT also subscribed to JSON topic: %s", json_topic)
 
+    def _on_connect_fail(self, client: Any, userdata: Any) -> None:
+        """paho's own reconnect inside loop_forever could not connect."""
+        self._connected.clear()
+        self._last_error = "no_answer"
+
     def _on_disconnect(self, client: Any, userdata: Any, rc: Any,
                        *args: Any) -> None:
         self._connected.clear()
         if self._running.is_set():
+            self._last_error = self._last_error or "connection_lost"
             logger.warning("MQTT disconnected (rc=%s), will reconnect", rc)
 
     def _on_message(self, client: Any, userdata: Any, msg: Any) -> None:

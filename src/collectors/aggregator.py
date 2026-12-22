@@ -26,7 +26,7 @@ from .meshcore_collector import MeshCoreCollector
 from .mqtt_subscriber import MQTTNodeStore, MQTTSubscriber
 from .noaa_alert_collector import NOAAAlertCollector
 from .reticulum_collector import ReticulumCollector
-from ..utils.config import REGION_PRESETS
+from ..utils.config import REGION_PRESETS, encrypt_public_broker
 from ..utils.event_bus import EventBus
 from ..utils.perf_monitor import PerfMonitor
 
@@ -78,6 +78,9 @@ def _resolve_broker_specs(config) -> List[Dict[str, Any]]:
             "use_tls": bool(config.get("mqtt_use_tls", False)),
             "label": "primary",
         })
+    for spec in specs:
+        spec["port"], spec["use_tls"] = encrypt_public_broker(
+            spec["broker"], spec["port"], spec["use_tls"])
     return specs
 
 
@@ -576,7 +579,7 @@ class DataAggregator:
                 "broker": getattr(sub, "_broker", None),
                 "port": getattr(sub, "_port", None),
                 "topic": getattr(sub, "_topic", None),
-                "connected": sub._connected.is_set() if hasattr(sub, "_connected") else False,
+                **sub.link_status(),
             })
         return out
 

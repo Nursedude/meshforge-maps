@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from .map_server import MapServer
+from .map_server import MapServer, mqtt_live_state
 from .utils.config import MapsConfig
 from .utils.plugin_lifecycle import PluginLifecycle, PluginState
 
@@ -221,7 +221,7 @@ class MeshForgeMapsPlugin(Plugin):
         mqtt_sub = agg.mqtt_subscriber
         if mqtt_sub:
             stats = mqtt_sub.get_stats()
-            mqtt_status = "connected" if stats["running"] else "stopped"
+            mqtt_status = mqtt_live_state(stats)
         sources = agg.enabled_collector_names
         uptime = self._lifecycle.uptime_seconds
         uptime_str = f"{int(uptime)}s" if uptime else "N/A"

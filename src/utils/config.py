@@ -66,8 +66,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "http_host": "127.0.0.1",
     "ws_host": "127.0.0.1",
     # MQTT broker configuration
-    # Public broker defaults: meshdev/large4cats on port 1883 (plaintext)
-    # Set mqtt_use_tls=True and mqtt_port=8883 for encrypted connections
+    # Public broker defaults: meshdev/large4cats. The public broker is always
+    # used over TLS on 8883 (encrypt_public_broker); 1883 without TLS is the
+    # default for a private broker that states neither.
     "mqtt_broker": "mqtt.meshtastic.org",
     "mqtt_port": 1883,
     "mqtt_topic": "msh/US/2/e/#",
@@ -403,6 +404,21 @@ _PROFILE_OVERRIDES: Dict[str, Dict[str, Any]] = {
 }
 
 
+PUBLIC_MQTT_BROKER = "mqtt.meshtastic.org"
+
+
+def encrypt_public_broker(broker: Any, port: Any, use_tls: Any) -> Tuple[Any, Any]:
+    """(port, use_tls) to use: the public broker gets TLS on 8883.
+
+    Settings files saved the old plaintext default as if it had been chosen,
+    so 1883 there is not a choice to respect. An unusual port is.
+    """
+    if (str(broker or "").strip().rstrip(".").lower() == PUBLIC_MQTT_BROKER
+            and str(port) in ("1883", "8883")):
+        return 8883, True
+    return port, use_tls
+
+
 class MapsConfig:
     """Configuration manager for MeshForge Maps extension."""
 
@@ -432,6 +448,14 @@ class MapsConfig:
                 self._settings[key] = value
 
         self.load()
+        with self._lock:
+            self._encrypt_public_broker()
+
+    def _encrypt_public_broker(self) -> None:
+        """Show and save what is used. Caller holds self._lock."""
+        s = self._settings
+        s["mqtt_port"], s["mqtt_use_tls"] = encrypt_public_broker(
+            s.get("mqtt_broker"), s.get("mqtt_port"), s.get("mqtt_use_tls"))
 
     def load(self) -> None:
         """Load settings from disk, falling back to defaults."""
@@ -533,9 +557,17 @@ class MapsConfig:
 
     def update(self, settings: Dict[str, Any]) -> None:
         with self._lock:
+            # 8883/TLS was the public broker's; a new broker that states
+            # neither gets the plain defaults, not another broker's.
+            new = settings.get("mqtt_broker")
+            if new and new != self._settings.get("mqtt_broker") and encrypt_public_broker(
+                    self._settings.get("mqtt_broker"), 1883, False) == (8883, True):
+                settings = {"mqtt_port": DEFAULT_CONFIG["mqtt_port"],
+                            "mqtt_use_tls": DEFAULT_CONFIG["mqtt_use_tls"], **settings}
             for key, value in settings.items():
                 if key in DEFAULT_CONFIG:
                     self._settings[key] = value
+            self._encrypt_public_broker()
 
     def to_dict(self) -> Dict[str, Any]:
         with self._lock:

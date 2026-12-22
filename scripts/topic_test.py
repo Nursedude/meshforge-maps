@@ -21,7 +21,8 @@ c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
 c.username_pw_set("meshdev", "large4cats")
 c.on_connect = on_connect
 c.on_message = on_message
-c.connect("mqtt.meshtastic.org", 1883)
+c.tls_set()  # checks the certificate
+c.connect("mqtt.meshtastic.org", 8883)
 c.loop_start()
 time.sleep(20)
 c.loop_stop()

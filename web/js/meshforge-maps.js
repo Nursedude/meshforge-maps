@@ -520,13 +520,15 @@ async function fetchVersion() {
             const status = await resp.json();
             lastStatus = status;
             renderLocalRadioNote(status);
+            renderMqttNote(status);
             if (status.version) {
                 var sub = document.getElementById('headerSubtitle');
                 if (sub) sub.textContent = 'v' + status.version;
             }
             // Show MQTT live node count in header (upstream: monitoring)
+            var badge = document.getElementById('mqttBadge');
+            if (badge) badge.style.display = 'none';
             if (status.mqtt_live === 'connected' && status.mqtt_node_count > 0) {
-                var badge = document.getElementById('mqttBadge');
                 var count = document.getElementById('statMqtt');
                 if (badge) badge.style.display = '';
                 if (count) count.textContent = status.mqtt_node_count;
@@ -534,9 +536,11 @@ async function fetchVersion() {
             updateHeaderSysInfo(status.hardware);
         } else {
             renderLocalRadioNote(null);
+            renderMqttNote(null);
         }
     } catch (e) {
         renderLocalRadioNote(null);  // the last answer may no longer be true
+        renderMqttNote(null);
     }
 }
 
@@ -624,6 +628,31 @@ function renderLocalRadioNote(status) {
     el.textContent = text;
     el.style.color = color;
     el.style.display = '';
+}
+
+// One line per MQTT server: connected or not, encrypted or not, and why not.
+function renderMqttNote(status) {
+    var el = document.getElementById('mqttNote');
+    if (!el) return;
+    el.textContent = '';
+    var words = {
+        no_answer: 'no answer', refused: 'login refused',
+        bad_certificate: 'its certificate is not valid',
+        tls_failed: 'encryption failed', tls_setup_failed: 'encryption not available on this box',
+        connection_lost: 'connection lost',
+        client_error: 'check the topic in settings'
+    };
+    ((status && status.mqtt_brokers) || []).forEach(function (b) {
+        var line = document.createElement('div');
+        var good = b.connected && b.tls;
+        var why = Object.prototype.hasOwnProperty.call(words, b.last_error)
+            ? words[b.last_error] : (b.last_error || 'connecting');
+        line.textContent = 'MQTT ' + b.broker + ': ' + (b.connected
+            ? (b.tls ? 'connected, encrypted' : 'connected, NOT encrypted')
+            : 'NOT CONNECTED (' + why + ')');
+        line.style.color = good ? '#90a4ae' : '#ffa726';
+        el.appendChild(line);
+    });
 }
 
 // Render a source count in the sidebar and header. When the server applied a

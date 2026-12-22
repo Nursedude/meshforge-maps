@@ -651,11 +651,11 @@ MeshForge Maps uses MQTT in two directions:
 ```json
 {
   "mqtt_broker": "mqtt.meshtastic.org",
-  "mqtt_port": 1883,
+  "mqtt_port": 8883,
   "mqtt_topic": "msh/US/2/e/#",
   "mqtt_username": "meshdev",
   "mqtt_password": "large4cats",
-  "mqtt_use_tls": false,
+  "mqtt_use_tls": true,
   "enable_meshcore_map": true
 }
 ```
@@ -692,11 +692,11 @@ Settings stored at `~/.config/meshforge/plugins/org.meshforge.extension.maps/set
 | `openhamclock_port` | number | `3000` | OpenHamClock port (tried first) |
 | `hamclock_port` | number | `8080` | HamClock legacy port (fallback) |
 | `mqtt_broker` | string | `mqtt.meshtastic.org` | MQTT broker hostname |
-| `mqtt_port` | number | `1883` | MQTT broker port (8883 for TLS) |
+| `mqtt_port` | number | `1883` | MQTT broker port. The public broker is always used on 8883 with TLS |
 | `mqtt_topic` | string | `msh/US/2/e/#` | MQTT root topic (auto-expanded if needed) |
 | `mqtt_username` | string | `meshdev` | MQTT auth username |
 | `mqtt_password` | string | `large4cats` | MQTT auth password |
-| `mqtt_use_tls` | bool | `false` | Enable TLS encryption for MQTT |
+| `mqtt_use_tls` | bool | `false` | TLS for a private broker (always on for the public one). If TLS cannot be set up, there is no connection |
 | `local_map_url` | string | `http://127.0.0.1:5000` | This box's MeshForge map, read for the nodes its own radio hears |
 | `aredn_node_targets` | list | `["localnode.local.mesh", ...]` | AREDN auto-discovery targets |
 | `rch_host` | string | `localhost` | Reticulum Community Hub API host |
@@ -865,7 +865,7 @@ Any pytest failure posts an extracted summary as a comment on the PR (via `tee /
 
 ### Testing Status
 
-This project is in **beta**. The unit test suite (~1,200 tests across <!--STAT:testfiles-->52<!--/STAT--> test files) covers internal logic extensively, but many features have not been validated against live production meshes. Areas that need real-world testing:
+This project is in **beta**. The unit test suite (~1,200 tests across <!--STAT:testfiles-->53<!--/STAT--> test files) covers internal logic extensively, but many features have not been validated against live production meshes. Areas that need real-world testing:
 
 | Area | Unit Tested | Live Tested | Notes |
 |------|:-----------:|:-----------:|-------|

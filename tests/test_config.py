@@ -15,7 +15,9 @@ class TestMapsConfigDefaults:
     def test_defaults_loaded(self, tmp_config):
         config = MapsConfig(config_path=tmp_config)
         d = config.to_dict()
-        for key, value in DEFAULT_CONFIG.items():
+        # the default broker is the public one, which is always encrypted
+        used = {**DEFAULT_CONFIG, "mqtt_port": 8883, "mqtt_use_tls": True}
+        for key, value in used.items():
             assert d[key] == value
 
 
