@@ -29,7 +29,8 @@ jobs:
 
   test:
     name: Test Suite
-    runs-on: ubuntu-latest
+    # ubuntu-latest became 26.04 (2026-12-21), which has no Python 3.9 build.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
