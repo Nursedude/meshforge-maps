@@ -111,7 +111,7 @@ A full curses-based terminal interface launched with `--tui` (alongside the serv
 graph TB
     subgraph External["External Data Sources"]
         MQTT["mqtt.meshtastic.org<br/>msh/# topics"]
-        MESHTD["meshtasticd<br/>:4403 HTTP API"]
+        MESHTD["MeshForge map<br/>:5000 (local radio)"]
         MESHMAP["meshmap.net<br/>nodes.json API"]
         RNS["rnstatus<br/>local RNS instance"]
         RCH["Reticulum Community Hub<br/>FastAPI :8000"]
@@ -228,7 +228,7 @@ sequenceDiagram
     Server->>Agg: collect_all()
 
     par Parallel Collection
-        Agg->>Agg: meshtasticd + MQTT + RCH + NOAA
+        Agg->>Agg: local map + MQTT + RCH + NOAA
     end
 
     Agg-->>Server: Merged GeoJSON FeatureCollection
@@ -333,7 +333,7 @@ Alert payloads are JSON:
 
 | Source | Protocol | Data | Status |
 |--------|----------|------|--------|
-| **Meshtastic** | HTTP API (meshtasticd :4403) + Live MQTT + meshmap.net + cache | Node positions, telemetry, battery, SNR, neighbors | Active |
+| **Meshtastic** | MeshForge map on this box (:5000, reads the local radio) + Live MQTT + meshmap.net + cache | Node positions, telemetry, battery, SNR, neighbors | Active |
 | **Reticulum/RMAP** | rnstatus --json + RCH REST API + node cache | RNS interfaces, node types, transport info | Active |
 | **OpenHamClock/NOAA** | OpenHamClock REST API (:3000) + NOAA SWPC APIs | VOACAP predictions, solar flux, Kp, band conditions, DX spots | Active |
 | **AREDN** | sysinfo.json per-node API + Worldmap CSV + LQM + cache | Node locations, firmware, link quality metrics | Active |
@@ -345,7 +345,7 @@ Real-time node tracking via the public Meshtastic MQTT broker at `mqtt.meshtasti
 
 Also fetches pre-aggregated node data from [meshmap.net](https://meshmap.net/) as a fallback data source, providing Meshtastic coverage even when MQTT is unreachable. Deduplication ensures no overlap.
 
-**Data sources (priority order):** meshtasticd HTTP API → live MQTT → meshmap.net → MQTT cache file.
+**Data sources (priority order):** local radio via the MeshForge map → live MQTT → meshmap.net → MQTT cache file.
 
 **Optional dependencies:** `paho-mqtt`, `meshtastic` (for protobuf). Falls back to JSON mode or cache file without them.
 
@@ -562,7 +562,7 @@ The `--no-radio` flag configures:
 - **Reticulum**: enabled via RMAP.world public API (~160 nodes globally)
 - **AREDN**: enabled via AREDN Worldmap (~2500 nodes globally)
 - **HamClock/NOAA**: enabled (space weather and propagation data)
-- **Meshtastic source**: `mqtt_only` (skips local meshtasticd API)
+- **Meshtastic source**: `mqtt_only` (skips the local radio)
 - **Bind address**: `0.0.0.0` (web map accessible from other devices on the network)
 
 Access the web map from any browser on the same network: `http://<pi-ip>:8808`
@@ -697,8 +697,7 @@ Settings stored at `~/.config/meshforge/plugins/org.meshforge.extension.maps/set
 | `mqtt_username` | string | `meshdev` | MQTT auth username |
 | `mqtt_password` | string | `large4cats` | MQTT auth password |
 | `mqtt_use_tls` | bool | `false` | Enable TLS encryption for MQTT |
-| `meshtasticd_host` | string | `localhost` | meshtasticd HTTP API host |
-| `meshtasticd_port` | number | `4403` | meshtasticd HTTP API port |
+| `local_map_url` | string | `http://127.0.0.1:5000` | This box's MeshForge map, read for the nodes its own radio hears |
 | `aredn_node_targets` | list | `["localnode.local.mesh", ...]` | AREDN auto-discovery targets |
 | `rch_host` | string | `localhost` | Reticulum Community Hub API host |
 | `rch_port` | number | `8000` | RCH API port |
@@ -871,7 +870,7 @@ This project is in **beta**. The unit test suite (~1,200 tests across <!--STAT:t
 | Area | Unit Tested | Live Tested | Notes |
 |------|:-----------:|:-----------:|-------|
 | **Map rendering (Leaflet.js)** | N/A | Partial | Browser-side; needs manual testing across devices |
-| **Meshtastic collector (API)** | Yes | Partial | Tested against meshtasticd; MQTT broker variations untested |
+| **Meshtastic collector** | Yes | Partial | Local radio read through the MeshForge map; MQTT broker variations untested |
 | **Meshtastic MQTT (live)** | Yes | Needs testing | Protobuf decoding tested with fixtures, not sustained live feeds |
 | **Reticulum/RMAP collector** | Yes | Needs testing | Mocked rnstatus output; needs live RNS stack validation |
 | **AREDN collector** | Yes | Needs testing | Mocked sysinfo.json; needs on-mesh testing with real nodes |

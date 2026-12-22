@@ -108,9 +108,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "ws_allowed_origins": [],
     # Meshtastic API proxy port (meshtasticd-compatible JSON proxy)
     "meshtastic_proxy_port": 4404,
-    # meshtasticd HTTP API connection
-    "meshtasticd_host": "localhost",
-    "meshtasticd_port": 4403,
+    # This box's own MeshForge map, read for the nodes its radio hears. (Was
+    # meshtasticd_host/port: that port serves one protobuf client, not JSON.)
+    "local_map_url": "http://127.0.0.1:5000",
     # AREDN auto-discovery IPs (queried on port 8080 for sysinfo.json).
     # Canonical key — matches `aredn_node_ips` in meshforge core's
     # ~/.config/meshforge/map_settings.json so operators see the same
@@ -451,6 +451,10 @@ class MapsConfig:
                         self._settings[key] = value
                         saved_keys.add(key)
                     self._migrate_legacy_aredn(saved_keys)
+                if saved.get("meshtasticd_host") not in (None, "", "localhost", "127.0.0.1", "::1"):
+                    logger.warning(
+                        "meshtasticd_host is no longer used; set local_map_url to "
+                        "the MeshForge map that reads that radio")
                 logger.info("Loaded settings from %s", self._config_path)
             except (json.JSONDecodeError, OSError) as e:
                 logger.warning("Failed to load settings: %s, using defaults", e)

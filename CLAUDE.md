@@ -14,7 +14,7 @@ src/map_server.py            HTTP server, REST API routes, MapServerContext
 src/collectors/
   base.py                    BaseCollector ABC, validate_coordinates(), make_feature()
   aggregator.py              DataAggregator — merges all sources, dedup, timing
-  meshtastic_collector.py    Meshtastic via API + MQTT + meshmap.net + cache
+  meshtastic_collector.py    Meshtastic via local MeshForge map + MQTT + meshmap.net + cache
   reticulum_collector.py     Reticulum/RMAP via rnstatus + RCH REST API
   hamclock_collector.py      OpenHamClock + NOAA SWPC space weather
   aredn_collector.py         AREDN mesh nodes via sysinfo.json
@@ -32,7 +32,6 @@ src/utils/
   config_drift.py            Firmware/hardware change detection
   websocket_server.py        MapWebSocketServer — real-time broadcast
   plugin_lifecycle.py        PluginLifecycle state machine
-  connection_manager.py      Circuit breaker registry
   reconnect.py               Exponential backoff strategy
   perf_monitor.py            Collection cycle timing, latency percentiles
   shared_health_state.py     Cross-process health via shared memory
@@ -124,7 +123,7 @@ ruff check src/ --select S --ignore S101,S310,S603,S607   # matches Security Sca
 - **HamClock ports**: OpenHamClock `:3000` is preferred; legacy HamClock `:8080` is fallback only (no longer actively developed)
 - **pyopenssl pinning**: `pyopenssl>=26.4.0` with `cryptography>=50.0.1,<51`. The pair MOVES TOGETHER (pyOpenSSL 26.4.0 declares `cryptography<51,>=49.0.0`); floor is 50.0.1 not 49.0.0 because GHSA-g6cj-pr64-35w5 is `<50`. SSOT is `requirements.txt`; `tests/test_crypto_pin.py` fails if pyproject/README drift. Never raise one of the pair alone.
 - **Graceful degradation**: All optional imports must be try/except guarded — feature disabled, never crash
-- **Circuit breakers**: Per-source failure isolation via `ConnectionManager` — don't bypass for "reliability"
+- **Never open meshtasticd's client port (4403)**: it serves one protobuf client, and a second one cuts off the gateway (MeshForge #17). Local nodes come from the box's own map (`local_map_url`); `health_info["local_source"]` says when they do not
 - **Config keys in README**: `cors_allowed_origin`, `api_key`, `enable_noaa_alerts`, `noaa_alerts_area`, `noaa_alerts_severity`, `rate_limit_per_minute`, `enable_hsts`, `ws_allowed_origins`, `trajectory_move_threshold_meters`, `trajectory_rows_per_node` are all in `DEFAULT_CONFIG` — keep README config table in sync when adding/removing keys
 - **NodeHistoryDB v2 schema (PR-A 2026-05-22)**: two tables — `nodes_current` (UPSERT per message, one row per node) + `trajectory` (append-only, movement-triggered, per-node cap). A position update writes a trajectory row only when haversine distance from the node's previous trajectory row exceeds `trajectory_move_threshold_meters` (default 50). When the node's row count would exceed `trajectory_rows_per_node` (default 500), the oldest row for that node is deleted in the same transaction. DB size is bounded by (`node_count` × `trajectory_rows_per_node`), not by broker message volume. The v1 `observations` table is gone; analytics queries point at `trajectory`. v1→v2 migration runs once at startup via `PRAGMA user_version` — fresh-start (no backfill of trajectory). The deprecated v1 config keys `node_history_throttle_seconds` / `node_history_heartbeat_seconds` and the matching constructor kwargs were removed in PR-B (2026-05-22); the writer doesn't throttle (UPSERT is cheap) or heartbeat-dedupe (movement is the trigger).
 - **NodeHistoryDB.execute_read()**: Public API for read-only analytics queries — use this instead of accessing `_lock`/`_conn` directly

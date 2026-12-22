@@ -61,7 +61,7 @@ def heard_epoch(stamp: Any) -> Optional[float]:
         return None
     try:
         heard = float(stamp)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return None
     if 0 < heard <= time.time() + HEARD_FUTURE_SKEW_S:
         return heard
@@ -85,7 +85,7 @@ def is_node_online(last_heard: Any, network: str = "") -> Optional[bool]:
         return None
     try:
         age = time.time() - float(last_heard)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return None
     threshold = ONLINE_THRESHOLDS.get(network)
     if threshold is None:
@@ -178,17 +178,16 @@ def validate_coordinates(
     if lat is None or lon is None:
         return None
 
-    # Integer coordinate conversion (Meshtastic latitudeI format)
-    if convert_int:
-        if isinstance(lat, int) and abs(lat) > 900:
-            lat = lat / 1e7
-        if isinstance(lon, int) and abs(lon) > 1800:
-            lon = lon / 1e7
-
     try:
+        # Integer coordinate conversion (Meshtastic latitudeI format)
+        if convert_int:
+            if isinstance(lat, int) and abs(lat) > 900:
+                lat = lat / 1e7
+            if isinstance(lon, int) and abs(lon) > 1800:
+                lon = lon / 1e7
         lat = float(lat)
         lon = float(lon)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return None
 
     # Guard against NaN and Infinity

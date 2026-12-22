@@ -64,17 +64,20 @@ def _collector(monkeypatch, tmp_path, api=(), live=None, cache=None, meshmap=())
         path.write_text(json.dumps(cache))
     monkeypatch.setattr(mc, "MQTT_CACHE_PATH", path)
     c = MeshtasticCollector(mqtt_store=live)
-    monkeypatch.setattr(c, "_fetch_from_api",
-                        lambda: [c._parse_api_node(n) for n in api])
+    monkeypatch.setattr(c, "_fetch_from_local_map",
+                        lambda: [c._parse_local_row(n) for n in api])
     monkeypatch.setattr(c, "_fetch_from_meshmap",
                         lambda: [c._parse_meshmap_node(k, v) for k, v in meshmap])
     return c
 
 
 def _api_node(last_heard):
-    return {"num": NUM, "user": {"id": NODE, "longName": "Radio"},
-            "position": {"latitude": 21.3, "longitude": -157.8},
-            "lastHeard": last_heard}
+    """A node this box's radio heard, as its MeshForge map serves it."""
+    return {"type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [-157.8, 21.3]},
+            "properties": {"id": NODE, "name": "Radio", "network": "meshtastic",
+                           "source_origin": "local_radio",
+                           "last_heard": last_heard}}
 
 
 def _mqtt_cache(**props):

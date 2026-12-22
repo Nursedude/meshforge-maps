@@ -172,8 +172,7 @@ class DataAggregator:
 
         if config.get("enable_meshtastic", True):
             self._collectors["meshtastic"] = MeshtasticCollector(
-                meshtasticd_host=config.get("meshtasticd_host", "localhost"),
-                meshtasticd_port=config.get("meshtasticd_port", 4403),
+                local_map_url=config.get("local_map_url", "http://127.0.0.1:5000"),
                 cache_ttl_seconds=cache_ttl,
                 max_retries=retries,
                 mqtt_store=mqtt_store,

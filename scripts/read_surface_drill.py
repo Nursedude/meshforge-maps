@@ -56,7 +56,7 @@ DISPLAY = [
 # Keys that described the deployment and used to be served anonymously.
 MUST_NOT_LEAK = [
     "mqtt_broker", "mqtt_topic", "mqtt_brokers", "aredn_node_ips",
-    "trusted_proxies", "meshtasticd_host", "meshtasticd_port", "rch_host",
+    "trusted_proxies", "local_map_url", "rch_host",
     "mesh_client_path", "ws_allowed_origins", "cors_allowed_origin",
     "http_host", "http_port", "rate_limit_per_minute", "owned_node_ids",
 ]

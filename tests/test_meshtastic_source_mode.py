@@ -15,7 +15,7 @@ class TestSourceModeDefault:
 
     @patch.object(MeshtasticCollector, "_fetch_from_mqtt_cache", return_value=[])
     @patch.object(MeshtasticCollector, "_fetch_from_live_mqtt", return_value=[])
-    @patch.object(MeshtasticCollector, "_fetch_from_api", return_value=[])
+    @patch.object(MeshtasticCollector, "_fetch_from_local_map", return_value=[])
     def test_auto_calls_all_sources(self, mock_api, mock_live, mock_cache):
         collector = MeshtasticCollector(source_mode="auto")
         collector._fetch()
@@ -25,11 +25,11 @@ class TestSourceModeDefault:
 
 
 class TestSourceModeMQTTOnly:
-    """mqtt_only mode skips the local meshtasticd API entirely."""
+    """mqtt_only mode skips the local radio entirely."""
 
     @patch.object(MeshtasticCollector, "_fetch_from_mqtt_cache", return_value=[])
     @patch.object(MeshtasticCollector, "_fetch_from_live_mqtt", return_value=[])
-    @patch.object(MeshtasticCollector, "_fetch_from_api", return_value=[])
+    @patch.object(MeshtasticCollector, "_fetch_from_local_map", return_value=[])
     def test_mqtt_only_skips_api(self, mock_api, mock_live, mock_cache):
         collector = MeshtasticCollector(source_mode="mqtt_only")
         collector._fetch()
@@ -43,72 +43,17 @@ class TestSourceModeMQTTOnly:
 
 
 class TestSourceModeLocalOnly:
-    """local_only mode skips MQTT sources, only uses local API."""
+    """local_only mode skips MQTT sources, only uses the local radio."""
 
     @patch.object(MeshtasticCollector, "_fetch_from_mqtt_cache", return_value=[])
     @patch.object(MeshtasticCollector, "_fetch_from_live_mqtt", return_value=[])
-    @patch.object(MeshtasticCollector, "_fetch_from_api", return_value=[])
+    @patch.object(MeshtasticCollector, "_fetch_from_local_map", return_value=[])
     def test_local_only_skips_mqtt(self, mock_api, mock_live, mock_cache):
         collector = MeshtasticCollector(source_mode="local_only")
         collector._fetch()
         mock_api.assert_called_once()
         mock_live.assert_not_called()
         mock_cache.assert_not_called()
-
-
-class TestLockContentionRetry:
-    """Tests for lock acquisition retry on meshtasticd API fetch."""
-
-    @patch.object(MeshtasticCollector, "_fetch_from_mqtt_cache", return_value=[])
-    @patch.object(MeshtasticCollector, "_fetch_from_live_mqtt", return_value=[])
-    def test_api_fetch_retries_on_lock_contention(self, mock_live, mock_cache):
-        """Lock contention on first attempt, success on second."""
-        collector = MeshtasticCollector(source_mode="local_only")
-
-        call_count = 0
-        acquired_values = [False, True]  # First fails, second succeeds
-
-        class FakeContext:
-            def __init__(self, acquired_val):
-                self._acquired = acquired_val
-
-            def __enter__(self):
-                return self._acquired
-
-            def __exit__(self, *args):
-                pass
-
-        def fake_acquire(**kwargs):
-            nonlocal call_count
-            idx = min(call_count, len(acquired_values) - 1)
-            call_count += 1
-            return FakeContext(acquired_values[idx])
-
-        with patch.object(collector._conn_mgr, "acquire", side_effect=fake_acquire):
-            with patch("time.sleep"):
-                collector._fetch_from_api()
-
-        # Should have retried (2 acquire calls)
-        assert call_count == 2
-
-    @patch.object(MeshtasticCollector, "_fetch_from_mqtt_cache", return_value=[])
-    @patch.object(MeshtasticCollector, "_fetch_from_live_mqtt", return_value=[])
-    def test_api_fetch_gives_up_after_two_lock_failures(self, mock_live, mock_cache):
-        """Both lock attempts fail — returns empty list."""
-        collector = MeshtasticCollector(source_mode="local_only")
-
-        class FakeContext:
-            def __enter__(self):
-                return False
-
-            def __exit__(self, *args):
-                pass
-
-        with patch.object(collector._conn_mgr, "acquire", return_value=FakeContext()):
-            with patch("time.sleep"):
-                result = collector._fetch_from_api()
-
-        assert result == []
 
 
 class TestSourceModeDataFlow:
@@ -122,7 +67,7 @@ class TestSourceModeDataFlow:
 
     @patch.object(MeshtasticCollector, "_fetch_from_mqtt_cache")
     @patch.object(MeshtasticCollector, "_fetch_from_live_mqtt")
-    @patch.object(MeshtasticCollector, "_fetch_from_api")
+    @patch.object(MeshtasticCollector, "_fetch_from_local_map")
     def test_auto_mode_merges_all_sources(self, mock_api, mock_live, mock_cache):
         """Auto mode should include features from all three sources."""
         mock_api.return_value = [self._make_test_feature("!api1", 30.0, -90.0)]
@@ -140,7 +85,7 @@ class TestSourceModeDataFlow:
 
     @patch.object(MeshtasticCollector, "_fetch_from_mqtt_cache")
     @patch.object(MeshtasticCollector, "_fetch_from_live_mqtt")
-    @patch.object(MeshtasticCollector, "_fetch_from_api")
+    @patch.object(MeshtasticCollector, "_fetch_from_local_map")
     def test_auto_mode_deduplicates(self, mock_api, mock_live, mock_cache):
         """Duplicate node IDs across sources should be deduplicated."""
         f = self._make_test_feature("!dup1", 30.0, -90.0)

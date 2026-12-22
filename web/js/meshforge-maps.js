@@ -519,6 +519,7 @@ async function fetchVersion() {
         if (resp.ok) {
             const status = await resp.json();
             lastStatus = status;
+            renderLocalRadioNote(status);
             if (status.version) {
                 var sub = document.getElementById('headerSubtitle');
                 if (sub) sub.textContent = 'v' + status.version;
@@ -531,9 +532,11 @@ async function fetchVersion() {
                 if (count) count.textContent = status.mqtt_node_count;
             }
             updateHeaderSysInfo(status.hardware);
+        } else {
+            renderLocalRadioNote(null);
         }
     } catch (e) {
-        // Non-critical, silently ignore
+        renderLocalRadioNote(null);  // the last answer may no longer be true
     }
 }
 
@@ -580,6 +583,48 @@ function updateHeaderSysInfo(hw) {
         + '\nRegion scope: ' + scopeLabel + (scopeKey !== 'world' ? ' (MeshCore/AREDN totals clipped to this region)' : '');
 }
 setInterval(fetchVersion, 30000);
+
+// Say whether this box's own radio is behind the Meshtastic layer: the public
+// sources fill the map either way, so an unread radio is otherwise invisible.
+function renderLocalRadioNote(status) {
+    var el = document.getElementById('localRadioNote');
+    if (!el) return;
+    var health = (status && status.source_health && status.source_health.meshtastic) || {};
+    var local = status ? health.local_source : {state: 'unknown', reason: 'no_status'};
+    if (!local) { el.style.display = 'none'; return; }
+    var words = {
+        deferred_to_gateway: 'the gateway on this box uses the radio',
+        source_disabled: 'turned off in settings',
+        not_configured: 'not set up',
+        no_answer: 'no MeshForge map answers on this box',
+        not_read_yet: 'not read yet',
+        no_status: 'unknown, this server does not answer',
+        map_stale: 'the MeshForge map on this box is stuck',
+        map_blind: 'the MeshForge map on this box sees nothing',
+        not_stated: 'the MeshForge map does not say',
+        bad_reply: 'the MeshForge map gave a bad answer',
+        bad_url: 'local_map_url is not a web address',
+        unreachable: 'the radio service does not answer',
+        collect_timeout: 'the radio service is too slow'
+    };
+    var why = Object.prototype.hasOwnProperty.call(words, local.reason)
+        ? words[local.reason] : local.reason;
+    var text, color = '#90a4ae';
+    if (local.state === 'ok') {
+        text = 'Local radio: ' + local.nodes + (local.nodes === 1 ? ' node' : ' nodes') + ' with a position';
+    } else if (local.state === 'inactive') {
+        text = 'Local radio: not used (' + why + ')';
+    } else if (local.state === 'unknown') {
+        text = 'Local radio: ' + why;
+    } else {
+        text = 'Local radio: NOT READ (' + why + ')';
+        if (local.nodes) text += ', ' + local.nodes + ' last-known nodes';
+        color = '#ffa726';
+    }
+    el.textContent = text;
+    el.style.color = color;
+    el.style.display = '';
+}
 
 // Render a source count in the sidebar and header. When the server applied a
 // bbox filter and the viewport count differs from the total, show "N (of M)".

@@ -651,7 +651,7 @@ class TestReadSurfaceTiering:
             # The specific things that were public before this change.
             for leaked in (
                 "mqtt_broker", "mqtt_topic", "mqtt_brokers", "aredn_node_ips",
-                "trusted_proxies", "meshtasticd_host", "meshtasticd_port",
+                "trusted_proxies", "local_map_url",
                 "rch_host", "mesh_client_path", "ws_allowed_origins",
                 "cors_allowed_origin", "http_host", "http_port",
             ):

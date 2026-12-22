@@ -61,51 +61,6 @@ def tmp_config(tmp_path):
 
 
 @pytest.fixture
-def sample_meshtastic_api_node():
-    """Meshtastic node as returned by meshtasticd HTTP API."""
-    return {
-        "num": 1234567890,
-        "user": {
-            "id": "!a1b2c3d4",
-            "longName": "TestNode-Alpha",
-            "shortName": "TNA",
-            "hwModel": "TBEAM",
-            "role": "CLIENT",
-        },
-        "position": {
-            "latitude": 35.6895,
-            "longitude": 139.6917,
-            "altitude": 40,
-        },
-        "snr": 9.5,
-        "lastHeard": 1700000000,
-        "deviceMetrics": {
-            "batteryLevel": 87,
-        },
-    }
-
-
-@pytest.fixture
-def sample_meshtastic_api_node_integer_coords():
-    """Meshtastic node with latitudeI/longitudeI (integer * 1e7)."""
-    return {
-        "num": 9876543210,
-        "user": {
-            "id": "!f0e1d2c3",
-            "longName": "IntegerCoords-Node",
-            "shortName": "ICN",
-            "hwModel": "HELTEC_V3",
-        },
-        "position": {
-            "latitudeI": 406892532,   # ~40.6892532
-            "longitudeI": -740466305,  # ~-74.0466305
-            "altitude": 93,
-        },
-        "lastHeard": 1700000000,
-    }
-
-
-@pytest.fixture
 def sample_mqtt_cache_dict():
     """MQTT cache in dict-of-nodes format."""
     return {

@@ -1,9 +1,9 @@
 """
 MeshForge Maps - Meshtastic Data Collector
 
-Collects node data from Meshtastic public MQTT broker and local meshtasticd.
+Collects node data from this box's own radio and the Meshtastic public MQTT broker.
 Data sources (in priority order):
-  1. Local meshtasticd HTTP API (localhost:4403/api/v1/nodes)
+  1. This box's MeshForge map (localhost:5000), which reads the local radio
   2. MQTT subscriber cache (mqtt_nodes.json)
   3. Public MQTT broker at mqtt.meshtastic.org (topic: msh/#)
 
@@ -13,9 +13,10 @@ TELEMETRY_APP, TRACEROUTE_APP via protobuf over MQTT.
 
 import json
 import logging
-import time
-from typing import Any, Dict, List, Optional
-from urllib.error import URLError
+import re
+from http.client import HTTPException
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .base import (
@@ -29,14 +30,22 @@ from .base import (
     make_feature,
     make_feature_collection,
     validate_coordinates,
+    validate_node_id,
 )
-from ..utils.connection_manager import ConnectionManager
 
 logger = logging.getLogger(__name__)
 
-# Local meshtasticd HTTP API
-MESHTASTICD_API = "http://localhost:4403"
-NODES_ENDPOINT = "/api/v1/nodes"
+# This box's own MeshForge map: the one reader of the local radio.
+DEFAULT_LOCAL_MAP_URL = "http://127.0.0.1:5000"
+# local_only leaves out other boxes' rows, which can be tens of MB.
+LOCAL_MAP_ENDPOINT = "/api/nodes/geojson?preset=local_only"
+
+# The map's words for its radio source (MeshForge utils/map_source_reasons.py).
+# Any other word is a radio we cannot vouch for.
+REASON_RE = re.compile(r"[a-z0-9_]{1,40}")
+LOCAL_READ_REASONS = frozenset({"ok", "no_positions", "no_data"})
+LOCAL_BY_DESIGN_REASONS = frozenset(
+    {"deferred_to_gateway", "not_configured", "source_disabled"})
 
 # External map data source (aggregated from public MQTT)
 MESHMAP_URL = "https://meshmap.net/nodes.json"
@@ -45,39 +54,46 @@ MESHMAP_URL = "https://meshmap.net/nodes.json"
 MQTT_CACHE_PATH = MESHFORGE_DATA_DIR / "mqtt_nodes.json"
 
 
-class MeshtasticCollector(BaseCollector):
-    """Collects Meshtastic node data from local daemon, live MQTT, and MQTT cache.
+def _as_dict(value: Any) -> Dict[str, Any]:
+    return value if isinstance(value, dict) else {}
 
-    Uses ConnectionManager to prevent TCP contention with MeshForge core's
-    gateway when accessing meshtasticd's single-client HTTP API.
+
+class MeshtasticCollector(BaseCollector):
+    """Collects Meshtastic nodes: local radio, live MQTT, MQTT cache, meshmap.
+
+    The local radio is read through this box's MeshForge map. What came of it
+    is in ``health_info["local_source"]``: the other sources can fill the map
+    while the local radio is not being read.
     """
 
     source_name = "meshtastic"
 
     def __init__(
         self,
-        meshtasticd_host: str = "localhost",
-        meshtasticd_port: int = 4403,
+        local_map_url: str = DEFAULT_LOCAL_MAP_URL,
         cache_ttl_seconds: int = 900,
         max_retries: int = 0,
         mqtt_store: Optional[Any] = None,
-        connection_timeout: float = 5.0,
+        connection_timeout: float = 10.0,
         source_mode: str = "auto",
     ):
         super().__init__(cache_ttl_seconds, max_retries=max_retries)
-        self._api_base = f"http://{meshtasticd_host}:{meshtasticd_port}"
+        self._local_map_url = str(local_map_url or "").rstrip("/")
         self._mqtt_store = mqtt_store  # MQTTNodeStore instance from mqtt_subscriber
-        self._conn_mgr = ConnectionManager.get_instance(meshtasticd_host, meshtasticd_port)
         self._connection_timeout = connection_timeout
-        # "auto" = API → MQTT → cache; "mqtt_only" = skip API; "local_only" = API only
+        # "auto" = local → MQTT → cache; "mqtt_only" = skip local; "local_only" = local only
         self._source_mode = source_mode
+        self._local_source: Dict[str, Any] = (
+            {"state": "inactive", "reason": "source_disabled", "nodes": 0}
+            if source_mode == "mqtt_only"
+            else {"state": "unknown", "reason": "not_read_yet", "nodes": 0})
 
     def _fetch(self) -> Dict[str, Any]:
         sources: List[List[Dict[str, Any]]] = []
 
-        # Source 1: Local meshtasticd HTTP API (skipped in mqtt_only mode)
+        # Source 1: this box's own radio (skipped in mqtt_only mode)
         if self._source_mode != "mqtt_only":
-            sources.append(self._fetch_from_api())
+            sources.append(self._fetch_from_local_map())
 
         # Skipped in local_only mode: live MQTT subscriber (real-time nodes),
         # the MQTT subscriber cache file, the meshmap.net public API
@@ -89,134 +105,133 @@ class MeshtasticCollector(BaseCollector):
         features = deduplicate_features(sources, allow_no_id=False)
         return make_feature_collection(features, self.source_name)
 
-    def _fetch_from_api(self) -> List[Dict[str, Any]]:
-        """Fetch from local meshtasticd HTTP API.
+    def _fetch_from_local_map(self) -> List[Dict[str, Any]]:
+        """This box's own radio's nodes, from its own MeshForge map.
 
-        Uses ConnectionManager to acquire exclusive access before connecting,
-        preventing TCP contention with MeshForge core's gateway.
-        Retries once on transient connection errors (ConnectionRefusedError,
-        timeout) before falling back to cache sources.
+        Never meshtasticd's own client port: it speaks protobuf to ONE
+        client, so asking it for JSON returns nothing and cuts off whoever is
+        connected (on a gateway box, the gateway: MeshForge #17). The map
+        already reads the radio by those rules and says why when it does not.
         """
-        features = []
-        # HTTP timeout must be shorter than the lock timeout so the lock
-        # is never released while a request is still in flight.
-        http_timeout = max(1.0, self._connection_timeout - 1.0)
-        for lock_attempt in range(2):
-            with self._conn_mgr.acquire(
-                timeout=self._connection_timeout, holder="maps_collector"
-            ) as acquired:
-                if not acquired:
-                    if lock_attempt == 0:
-                        logger.debug(
-                            "meshtasticd lock contention, retrying in 1s",
-                        )
-                        time.sleep(1.0)
-                        continue
-                    logger.debug(
-                        "meshtasticd connection held by '%s', skipping API fetch",
-                        self._conn_mgr.holder,
-                    )
-                    return features
-
-                url = f"{self._api_base}{NODES_ENDPOINT}"
-                last_err: Optional[Exception] = None
-                for attempt in range(2):
-                    try:
-                        req = Request(url, headers={"Accept": "application/json"})
-                        with urlopen(req, timeout=http_timeout) as resp:
-                            data = json.loads(bounded_read(resp).decode())
-
-                        nodes = data if isinstance(data, list) else data.get("nodes", [])
-                        for node in nodes:
-                            feature = self._parse_api_node(node)
-                            if feature:
-                                features.append(feature)
-                        logger.debug("meshtasticd API returned %d nodes", len(features))
-                        last_err = None
-                        break
-                    except (URLError, OSError, json.JSONDecodeError) as e:
-                        last_err = e
-                        if attempt == 0 and isinstance(e, (URLError, OSError)):
-                            logger.debug(
-                                "meshtasticd API attempt %d failed: %s, retrying",
-                                attempt + 1, e,
-                            )
-                            time.sleep(0.5)
-                            continue
-                        break
-
-                if last_err is not None:
-                    logger.debug("meshtasticd API unavailable: %s", last_err)
-                return features
+        if not self._local_map_url.startswith(("http://", "https://")):
+            return self._local_unread("bad_url", "local_map_url is not http(s)")
+        try:
+            req = Request(self._local_map_url + LOCAL_MAP_ENDPOINT,
+                          headers={"Accept": "application/json"})
+            with urlopen(req, timeout=self._connection_timeout) as resp:
+                headers = resp.headers
+                data = json.loads(bounded_read(resp).decode())
+            rows = data.get("features") if isinstance(data, dict) else None
+            if not isinstance(rows, list):
+                return self._local_unread("bad_reply", "not a FeatureCollection")
+            features = [f for f in map(self._parse_local_row, rows) if f]
+            state, reason = self._judge_local_map(_as_dict(data.get("properties")), headers)
+        except HTTPError as e:
+            return self._local_unread(f"http_{e.code}", str(e))
+        except (OSError, HTTPException) as e:
+            return self._local_unread("no_answer", str(e))
+        except Exception as e:  # noqa: BLE001 - whatever this one source sent,
+            # the last "ok" must not stand and the other sources must still run
+            return self._local_unread("bad_reply", f"{type(e).__name__}: {e}")
+        self._set_local_source(state, reason, len(features))
         return features
 
-    def _parse_api_node(self, node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """Parse a node from the meshtasticd API into a GeoJSON feature."""
-        position = node.get("position", {})
-        lat = position.get("latitude")
-        if lat is None:
-            lat = position.get("latitudeI")
-        lon = position.get("longitude")
-        if lon is None:
-            lon = position.get("longitudeI")
+    @staticmethod
+    def _judge_local_map(meta: Dict[str, Any], headers: Any) -> Tuple[str, str]:
+        """(state, reason): did this answer come from a radio read just now?
 
-        coords = validate_coordinates(lat, lon, convert_int=True)
-        if coords is None:
+        The map serves its last snapshot at any age, and a stuck one still
+        says "ok" inside; only the headers tell its age.
+        """
+        if meta.get("map_blind") or headers.get("X-Map-Blind"):
+            return "unavailable", "map_blind"
+        try:
+            stale = not (0 <= float(headers.get("X-Snapshot-Age", 0))
+                         <= float(headers.get("X-Snapshot-Stale-After", "inf")))
+        except ValueError:
+            stale = True
+        if stale:
+            return "unavailable", "map_stale"
+        diag = _as_dict(_as_dict(meta.get("source_diagnostics")).get("meshtasticd"))
+        reason = diag.get("reason_if_zero")
+        if not isinstance(reason, str) or not REASON_RE.fullmatch(reason):
+            return "unavailable", "not_stated"
+        if reason in LOCAL_BY_DESIGN_REASONS:
+            return "inactive", reason
+        direct = _as_dict(meta.get("sources")).get("direct_radio")
+        if type(direct) is int and direct > 0:
+            return "ok", "ok"  # a USB radio, read without meshtasticd
+        return ("ok" if reason in LOCAL_READ_REASONS else "unavailable"), reason
+
+    def _local_unread(self, reason: str, detail: str) -> List[Dict[str, Any]]:
+        self._set_local_source("unavailable", reason, 0, detail)
+        return []
+
+    def _set_local_source(self, state: str, reason: str, nodes: int,
+                          detail: str = "") -> None:
+        """Record the outcome; log it only when it changes."""
+        before = self._local_source
+        self._local_source = {"state": state, "reason": reason, "nodes": nodes}
+        if (before["state"], before["reason"]) != (state, reason):
+            logger.log(
+                logging.WARNING if state == "unavailable" else logging.INFO,
+                "local radio source: %s (%s), %d nodes%s",
+                state, reason, nodes, f": {detail}" if detail else "")
+
+    @property
+    def health_info(self) -> Dict[str, Any]:
+        # Served without a key on /api/status: words only, never the address.
+        return {**super().health_info, "local_source": dict(self._local_source)}
+
+    @staticmethod
+    def _parse_local_row(row: Any) -> Optional[Dict[str, Any]]:
+        """A MeshForge map row for a node THIS box's radio knows, else None.
+
+        A federated row is another box's node: it keeps that box's
+        ``local_radio`` tag and carries a ``last_seen`` of "now". The heard
+        time is ``last_heard`` alone; ``last_seen`` is an age text.
+        """
+        props = _as_dict(_as_dict(row).get("properties"))
+        if (props.get("network") != "meshtastic"
+                or props.get("source_origin") != "local_radio"
+                or props.get("federated") or props.get("federated_from")):
             return None
-        lat, lon = coords
-
-        user = node.get("user", {})
-        node_id = user.get("id")
-        if not node_id:
-            # A node with a position but no NodeInfo has only the numeric `num`.
-            # Format it as canonical !hex — NEVER the decimal string, else it
-            # won't dedup against the same node's !hex id from MQTT/meshmap
-            # (fleet-wide numeric-key class). Drop if there's no resolvable id.
-            num = node.get("num")
-            try:
-                node_id = f"!{int(num):08x}" if num is not None else ""
-            except (TypeError, ValueError):
-                node_id = ""
-        if not node_id:
+        node_id = props.get("id")
+        if not isinstance(node_id, str) or not validate_node_id(node_id):
             return None
-        name = user.get("longName", user.get("shortName", str(node_id)))
-        hardware = user.get("hwModel", "")
-        role = user.get("role", "")
-
-        device_metrics = node.get("deviceMetrics", {}) or {}
-        battery = device_metrics.get("batteryLevel")
-        voltage = device_metrics.get("voltage")
-        channel_util = device_metrics.get("channelUtilization")
-        air_util_tx = device_metrics.get("airUtilTx")
-
-        snr = node.get("snr")
-        last_heard = node.get("lastHeard")
-        hops_away = node.get("hopsAway")
-        via_mqtt = node.get("viaMqtt")
-        is_online = is_node_online(last_heard, "meshtastic")
-
+        point = _as_dict(row.get("geometry")).get("coordinates")
+        if not isinstance(point, list) or len(point) < 2:
+            return None
+        heard = heard_epoch(props.get("last_heard"))
+        # The map merges a same-name neighbour (any network, Meshtastic too)
+        # into this row and keeps the fresher time, which may be the other's.
+        if props.get("collapsed") or props.get("alt_ids"):
+            heard = None
+        role = props.get("role") or None
+        hops = props.get("hops_away")
         return make_feature(
-            node_id=str(node_id),
-            lat=lat,
-            lon=lon,
+            node_id=node_id,
+            lat=point[1],
+            lon=point[0],
             network="meshtastic",
-            name=name,
+            name=props.get("name") or node_id,
             node_type="meshtastic_node",
-            hardware=hardware,
+            hardware=props.get("hardware"),
             role=role,
-            battery=battery,
-            voltage=voltage,
-            snr=snr,
-            is_online=is_online,
-            is_local=hops_away == 0 if hops_away is not None else None,
+            battery=props.get("battery"),
+            voltage=props.get("voltage"),
+            snr=props.get("snr"),
+            rssi=props.get("rssi"),
+            is_online=is_node_online(heard, "meshtastic"),
+            is_local=hops == 0 if hops is not None else None,
             is_gateway=role in ("ROUTER", "ROUTER_CLIENT") if role else None,
             is_relay=role in ("ROUTER", "ROUTER_CLIENT", "REPEATER") if role else None,
-            hops_away=hops_away,
-            via_mqtt=via_mqtt,
-            channel_util=channel_util,
-            air_util_tx=air_util_tx,
-            last_seen=last_heard,
-            altitude=position.get("altitude"),
+            hops_away=hops,
+            via_mqtt=props.get("via_mqtt"),
+            channel_util=props.get("channel_utilization"),
+            air_util_tx=props.get("air_util_tx"),
+            last_seen=heard,
+            altitude=props.get("altitude"),
         )
 
     def _fetch_from_live_mqtt(self) -> List[Dict[str, Any]]:

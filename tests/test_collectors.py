@@ -2,7 +2,6 @@
 
 import json
 import subprocess
-import time
 from unittest.mock import MagicMock, mock_open, patch
 
 
@@ -20,41 +19,6 @@ from src.collectors.aggregator import DataAggregator
 
 class TestMeshtasticCollector:
     """Tests for MeshtasticCollector parsing and data flow."""
-
-    def test_parse_api_node(self, sample_meshtastic_api_node):
-        c = MeshtasticCollector()
-        f = c._parse_api_node(sample_meshtastic_api_node)
-        assert f is not None
-        assert f["properties"]["id"] == "!a1b2c3d4"
-        assert f["properties"]["name"] == "TestNode-Alpha"
-        assert f["properties"]["hardware"] == "TBEAM"
-        assert f["properties"]["network"] == "meshtastic"
-        assert f["geometry"]["coordinates"] == [139.6917, 35.6895]
-        assert f["properties"]["battery"] == 87
-        assert f["properties"]["altitude"] == 40
-
-    def test_parse_api_node_integer_coords(self, sample_meshtastic_api_node_integer_coords):
-        c = MeshtasticCollector()
-        f = c._parse_api_node(sample_meshtastic_api_node_integer_coords)
-        assert f is not None
-        lat = f["geometry"]["coordinates"][1]
-        lon = f["geometry"]["coordinates"][0]
-        assert abs(lat - 40.6892532) < 0.001
-        assert abs(lon - (-74.0466305)) < 0.001
-
-    def test_parse_api_node_no_position(self):
-        c = MeshtasticCollector()
-        node = {"num": 123, "user": {"id": "!abc"}}
-        assert c._parse_api_node(node) is None
-
-    def test_parse_api_node_invalid_coords(self):
-        c = MeshtasticCollector()
-        node = {
-            "num": 123,
-            "user": {"id": "!abc"},
-            "position": {"latitude": 999, "longitude": 999},
-        }
-        assert c._parse_api_node(node) is None
 
     def test_parse_mqtt_node(self):
         c = MeshtasticCollector()
@@ -99,79 +63,6 @@ class TestMeshtasticCollector:
             features = c._fetch_from_mqtt_cache()
         assert len(features) == 1
         assert features[0]["properties"]["id"] == "!geo001"
-
-    def test_online_detection(self, sample_meshtastic_api_node):
-        c = MeshtasticCollector()
-        # Recent lastHeard -> online
-        sample_meshtastic_api_node["lastHeard"] = int(time.time()) - 60
-        f = c._parse_api_node(sample_meshtastic_api_node)
-        assert f["properties"]["is_online"] is True
-
-        # Old lastHeard -> offline
-        sample_meshtastic_api_node["lastHeard"] = int(time.time()) - 8000
-        f = c._parse_api_node(sample_meshtastic_api_node)
-        assert f["properties"]["is_online"] is False
-
-    def test_fetch_from_api_retries_on_transient_failure(self):
-        """_fetch_from_api retries once on URLError then succeeds."""
-        from urllib.error import URLError
-        c = MeshtasticCollector()
-        node_data = json.dumps([{
-            "num": 1,
-            "user": {"id": "!abc", "longName": "Test"},
-            "position": {"latitude": 35.0, "longitude": 139.0},
-        }]).encode()
-
-        call_count = {"n": 0}
-
-        def mock_urlopen(req, timeout=None):
-            call_count["n"] += 1
-            if call_count["n"] == 1:
-                raise URLError("Connection refused")
-            # Second call succeeds
-            resp = MagicMock()
-            resp.__enter__ = lambda s: s
-            resp.__exit__ = MagicMock(return_value=False)
-            resp.read.return_value = node_data
-            return resp
-
-        with patch("src.collectors.meshtastic_collector.urlopen", mock_urlopen):
-            with patch("time.sleep"):
-                features = c._fetch_from_api()
-
-        assert call_count["n"] == 2
-        assert len(features) == 1
-        assert features[0]["properties"]["id"] == "!abc"
-
-    def test_fetch_from_api_timeout_shorter_than_lock(self):
-        """HTTP timeout should be connection_timeout - 1.0 seconds."""
-        c = MeshtasticCollector(connection_timeout=5.0)
-        # Verify the http_timeout calculation is correct
-        http_timeout = max(1.0, c._connection_timeout - 1.0)
-        assert http_timeout == 4.0
-
-        c2 = MeshtasticCollector(connection_timeout=1.0)
-        http_timeout2 = max(1.0, c2._connection_timeout - 1.0)
-        assert http_timeout2 == 1.0  # Floor at 1.0
-
-    def test_fetch_from_api_no_retry_on_json_error(self):
-        """JSON decode errors should not trigger retry."""
-        c = MeshtasticCollector()
-        call_count = {"n": 0}
-
-        def mock_urlopen(req, timeout=None):
-            call_count["n"] += 1
-            resp = MagicMock()
-            resp.__enter__ = lambda s: s
-            resp.__exit__ = MagicMock(return_value=False)
-            resp.read.return_value = b"not-json"
-            return resp
-
-        with patch("src.collectors.meshtastic_collector.urlopen", mock_urlopen):
-            features = c._fetch_from_api()
-
-        assert call_count["n"] == 1  # No retry on JSONDecodeError
-        assert len(features) == 0
 
 
 # ==========================================================================
