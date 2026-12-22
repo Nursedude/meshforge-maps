@@ -956,6 +956,13 @@ function processGeoJSON(data) {
     }
 }
 
+// 101 is the firmware's "powered" flag, and a board with no USB sense also sends
+// it for a full cell. The same words as the MeshForge map.
+function batteryText(b) {
+    if (typeof b !== 'number' || !Number.isFinite(b)) return '--';
+    return b > 100 ? 'Powered or full' : Math.max(0, b) + '%';
+}
+
 function buildPopup(props, color) {
     const rows = [];
 
@@ -979,7 +986,7 @@ function buildPopup(props, color) {
         rows.push(`<div class="popup-row"><span class="popup-key">Via</span><span class="popup-val" style="color:#42a5f5">MQTT</span></div>`);
     }
 
-    if (props.battery != null) addRow('Battery', props.battery, '%');
+    if (props.battery != null) addRow('Battery', batteryText(props.battery), '');
     if (props.voltage != null) addRow('Voltage', Number(props.voltage).toFixed(2), 'V');
     if (props.snr != null) addRow('SNR', props.snr, ' dB');
     if (props.rssi != null) addRow('RSSI', props.rssi, ' dBm');

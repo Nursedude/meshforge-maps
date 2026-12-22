@@ -17,6 +17,13 @@ from ..helpers import (
 )
 
 
+def _batt_cell(batt: Any) -> str:
+    """A 9-wide battery cell. 101 is a "powered or full" flag, not a percent."""
+    if not isinstance(batt, (int, float)) or isinstance(batt, bool):
+        return f"{'-':>9}"
+    return f"{'PWR/FULL':>9}" if batt > 100 else f"{batt:>8}%"
+
+
 def build_node_rows(cache: Dict[str, Any],
                     node_sort: Tuple[int, bool]) -> List[Dict[str, Any]]:
     """Build sorted node row list from cache data."""
@@ -256,7 +263,7 @@ def draw_node_detail(win: Any, top: int, height: int, cols: int,
     observations = detail_history.get("observations", [])
     lines.append((" RECENT OBSERVATIONS", curses.A_BOLD | curses.A_UNDERLINE))
     if observations:
-        obs_hdr = f"  {'Time':<10}{'Lat':>10}{'Lon':>11}{'SNR':>6}{'Batt':>6}{'Network':<12}"
+        obs_hdr = f"  {'Time':<10}{'Lat':>10}{'Lon':>11}{'SNR':>6}{'Batt':>9} {'Network':<12}"
         lines.append((obs_hdr, curses.color_pair(CP_HIGHLIGHT)))
         for obs in observations[:20]:
             ts = obs.get("timestamp", 0)
@@ -267,7 +274,7 @@ def draw_node_detail(win: Any, top: int, height: int, cols: int,
             batt = obs.get("battery")
             net = obs.get("network", "?")
             snr_str = f"{snr:>5.1f}" if isinstance(snr, (int, float)) else "    -"
-            batt_str = f"{batt:>4}%" if isinstance(batt, (int, float)) else "    -"
+            batt_str = _batt_cell(batt)
             lines.append((f"  {time_str:<10}{lat:>10.5f}{lon:>11.5f}"
                           f"{snr_str}{batt_str} {net}", 0))
     else:

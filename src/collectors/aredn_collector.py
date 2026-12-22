@@ -56,6 +56,61 @@ DEFAULT_AREDN_NODES: List[str] = ["localnode.local.mesh", "10.0.0.1", "localnode
 AREDN_WORLDMAP_URL = "https://worldmap.arednmesh.org/data/out.csv"
 
 
+# AREDN's own page calls a neighbor down this long after it was last seen; the
+# firmware keeps it in the table for 24 h (partial/local-and-neighbor-devices.ut,
+# lqm.uc lastseen_timeout, both 4.26.10.0).
+LQM_LIVE_S = 120
+
+_LINK_TYPES = {"WIREGUARD": "TUN"}   # the names this map already draws
+
+
+def _lqm_neighbors(lqm: Any) -> Optional[List[Dict[str, Any]]]:
+    """The live neighbors in a sysinfo ``lqm`` value; None = cannot tell.
+
+    A list is the old format. Current firmware (measured on 4.26.10.0) sends
+    ``{"enabled", "config", "info": {"now", "trackers": {mac: {...}}}}``.
+    Absent, or LQM off, is an answer: nothing to list.
+    """
+    if lqm is None:
+        return []
+    if isinstance(lqm, list):
+        return [n for n in lqm if isinstance(n, dict)]
+    if not isinstance(lqm, dict):
+        return None
+    info = lqm.get("info")
+    if info is None and lqm.get("enabled") is False:
+        return []
+    trackers = info.get("trackers") if isinstance(info, dict) else None
+    if trackers == []:   # an empty table, as some encoders write it
+        return []
+    if not isinstance(trackers, dict):
+        return None
+    now = info.get("now")
+    out = []
+    for t in trackers.values():
+        if not isinstance(t, dict):
+            continue
+        seen = t.get("lastseen")
+        if _is_num(now) and _is_num(seen) and seen + LQM_LIVE_S < now:
+            continue
+        kind = str(t.get("type") or "").upper()
+        out.append({
+            "name": t.get("hostname"),
+            "blocked": t.get("user_blocks"),
+            "snr": t.get("snr"),
+            "quality": t.get("quality"),
+            "tx_quality": t.get("tx_quality"),
+            "type": _LINK_TYPES.get(kind, kind),
+            "lat": t.get("lat"),
+            "lon": t.get("lon"),
+        })
+    return out
+
+
+def _is_num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
 class AREDNCollector(BaseCollector):
     """Collects AREDN mesh node data via sysinfo.json API."""
 
@@ -78,6 +133,8 @@ class AREDNCollector(BaseCollector):
         self._topo_lock = threading.Lock()
         # Topology links from LQM data (source_name -> [{neighbor, snr, quality, ...}])
         self._lqm_links: List[Dict[str, Any]] = []
+        # Targets whose last link table could not be read (one warning each)
+        self._lqm_unreadable: set = set()
         # Known node coordinates for resolving LQM neighbor positions
         self._node_coords: Dict[str, tuple] = {}  # node_name -> (lat, lon)
 
@@ -198,9 +255,15 @@ class AREDNCollector(BaseCollector):
 
         # Parse LQM neighbor entries for topology links
         node_name = data.get("node", target)
-        lqm = data.get("lqm", [])
-        if isinstance(lqm, list):
-            for neighbor in lqm:
+        neighbors = _lqm_neighbors(data.get("lqm"))
+        if neighbors is None:
+            # Not "no neighbors": the node sent a table we cannot read.
+            if target not in self._lqm_unreadable:
+                logger.warning("AREDN node %s: link table not readable, links UNKNOWN", target)
+            self._lqm_unreadable.add(target)
+        else:
+            self._lqm_unreadable.discard(target)
+            for neighbor in neighbors:
                 link = self._parse_lqm_neighbor(neighbor, node_name)
                 if link:
                     links.append(link)
@@ -218,8 +281,11 @@ class AREDNCollector(BaseCollector):
         lat, lon = coords
 
         node_name = data.get("node", target)
-        model = data.get("model", "")
-        firmware = data.get("firmware_version", "")
+        # Current firmware nests these; older firmware had them at the top.
+        details = data.get("node_details")
+        details = details if isinstance(details, dict) else {}
+        model = details.get("model") or data.get("model", "")
+        firmware = details.get("firmware_version") or data.get("firmware_version", "")
         api_version = data.get("api_version", "")
 
         # System metrics (with empty-sequence guards)
@@ -241,7 +307,7 @@ class AREDNCollector(BaseCollector):
             load_avg=loads[0] if loads else None,
             last_seen=_time.time(),
             is_online=is_node_online(_time.time(), "aredn"),
-            grid_square=data.get("grid_square", ""),
+            grid_square=data.get("gridsquare") or data.get("grid_square", ""),
             description=f"AREDN {model} - {firmware}",
         )
 
@@ -264,7 +330,7 @@ class AREDNCollector(BaseCollector):
         or None if the entry is invalid or blocked.
         """
         name = neighbor.get("name", "")
-        if not name:
+        if not name or not isinstance(name, str):
             return None
 
         # Skip blocked links (LQM has decided this link is unusable)
@@ -306,6 +372,9 @@ class AREDNCollector(BaseCollector):
             "link_type": link_type,
             "network": "aredn",
         }
+        coords = validate_coordinates(neighbor.get("lat"), neighbor.get("lon"))
+        if coords:
+            link["target_lat"], link["target_lon"] = coords
         # Strip None values
         return {k: v for k, v in link.items() if v is not None}
 
@@ -320,12 +389,18 @@ class AREDNCollector(BaseCollector):
             lqm_links = list(self._lqm_links)
             node_coords = dict(self._node_coords)
 
+        # The firmware lower-cases neighbor names; the map's ids keep their case.
+        by_lower = {str(name).lower(): name for name in node_coords}
         resolved = []
         for link in lqm_links:
             src = link.get("source", "")
             tgt = link.get("target", "")
+            tgt = by_lower.get(str(tgt).lower(), tgt)
+            link = {**link, "target": tgt}
             src_coords = node_coords.get(src)
             tgt_coords = node_coords.get(tgt)
+            if not tgt_coords and "target_lat" in link:   # the node told us where
+                tgt_coords = (link["target_lat"], link["target_lon"])
             if src_coords and tgt_coords:
                 resolved.append({
                     **link,

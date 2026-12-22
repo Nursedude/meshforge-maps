@@ -960,7 +960,8 @@ class MQTTSubscriber:
 
         if telem.HasField("device_metrics"):
             dm = telem.device_metrics
-            battery = _safe_int(dm.battery_level, 0, 100)
+            # 101 = powered or full. Refusing it kept the last percent on screen.
+            battery = _safe_int(dm.battery_level, 0, 101)
             voltage = _safe_float(dm.voltage, 0.0, 100.0)
             channel_util = _safe_float(
                 getattr(dm, "channel_utilization", None), 0.0, 100.0
