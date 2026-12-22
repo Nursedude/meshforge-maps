@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Work landed at `0.7.4-beta` after the 2026-04-14 bump, not yet version-bumped:
 
 ### Fixed
+- A Meshtastic node is online if it was really heard within firmware's 2 h window (`NUM_ONLINE_SECS`), whichever path it came by (was 15 min). Health freshness, connectivity state and the `node_offline` alert follow the same window. Reticulum, AREDN, MeshCore and meshmap.net are unchanged.
+- Meshtastic `is_online` is judged again at every collection cycle (about 2 minutes), from the freshest heard time of any source; a cached flag, a missing time or an impossible time no longer reads online.
+- MQTT JSON: a message belongs to its `from` node. It was credited to `sender`, the uplinking gateway, which moved the gateway to the other node's position.
 - QA maps audit hardening (#90, 2026-07-05): MQTT broker OOM cap, numeric node-id canonicalization, `/api/status` redaction.
 - TUI hardened against null/malformed API data across every tab (#89).
 - `mesh_client` surfaced in source enumerations; ISO-8601 `last_heard` coerced to epoch (#78).

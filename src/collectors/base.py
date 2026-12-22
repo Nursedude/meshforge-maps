@@ -23,18 +23,49 @@ logger = logging.getLogger(__name__)
 # e.g. "!a1b2c3d4" or "a1b2c3d4" — up to 16 hex chars
 NODE_ID_RE = re.compile(r"^!?[0-9a-fA-F]{1,16}$")
 
-# Per-source online thresholds (seconds since last_seen).
-# Mirrors upstream MeshForge _is_node_online() per-source thresholds.
+# A Meshtastic node is online if it was heard within firmware's own window,
+# whichever path it came by: NUM_ONLINE_SECS (60 * 60 * 2), v2.7.26.54e0d8d
+# src/mesh/NodeDB.cpp. Operator 2026-12-21.
+MESHTASTIC_ONLINE_WINDOW_S = 60 * 60 * 2
+
+# Radio clocks run a little ahead of ours; a heard time further ahead than
+# this is not a time a node can have been heard at (milliseconds land there too).
+HEARD_FUTURE_SKEW_S = 120
+
+# Per-source online thresholds (seconds since last_seen). The one table: the
+# health score, the MQTT store and the node state tracker derive from it.
 ONLINE_THRESHOLDS = {
-    "meshtastic": 900,    # 15 minutes — frequent heartbeats
-    "mqtt": 900,          # 15 minutes — real-time broker
-    "mesh_client": 900,   # 15 minutes — file snapshot from meshing_around (issue #78)
+    "meshtastic": MESHTASTIC_ONLINE_WINDOW_S,
+    "mqtt": MESHTASTIC_ONLINE_WINDOW_S,         # live broker
+    "mesh_client": MESHTASTIC_ONLINE_WINDOW_S,  # meshing_around snapshot (issue #78)
     "reticulum": 1800,    # 30 minutes — infrequent announces
     "aredn": 3600,        # 60 minutes — slow poll scans
     "meshcore": 3600,     # 60 minutes — externally-polled API
     "meshmap": 7200,      # 2 hours — aggregated external source with update delays
 }
 DEFAULT_ONLINE_THRESHOLD = 900  # 15 minutes
+
+# The sources above that carry Meshtastic nodes on their own hearing.
+MESHTASTIC_SOURCES = ("meshtastic", "mqtt", "mesh_client")
+
+# The ``source`` tag of a node taken from meshmap.net.
+MESHMAP_SOURCE = "meshmap.net"
+
+
+def heard_epoch(stamp: Any) -> Optional[float]:
+    """*stamp* as an epoch a node can have been heard at, else None.
+
+    None for absent, zero, non-numeric, NaN, or future values.
+    """
+    if isinstance(stamp, bool):
+        return None
+    try:
+        heard = float(stamp)
+    except (ValueError, TypeError):
+        return None
+    if 0 < heard <= time.time() + HEARD_FUTURE_SKEW_S:
+        return heard
+    return None
 
 
 def is_node_online(last_heard: Any, network: str = "") -> Optional[bool]:
@@ -46,7 +77,9 @@ def is_node_online(last_heard: Any, network: str = "") -> Optional[bool]:
 
     Guards against future timestamps (clock skew or a hostile broker
     forging last_heard = far future to pin nodes "online") by treating
-    any negative age as out-of-range.
+    any negative age as out-of-range. A Meshtastic source is allowed
+    HEARD_FUTURE_SKEW_S, or a radio with a fast clock would read offline
+    exactly when it was just heard.
     """
     if not last_heard:
         return None
@@ -60,7 +93,49 @@ def is_node_online(last_heard: Any, network: str = "") -> Optional[bool]:
             threshold = DEFAULT_ONLINE_THRESHOLD
         else:
             return None
-    return 0 <= age < threshold
+    earliest = -HEARD_FUTURE_SKEW_S if network in MESHTASTIC_SOURCES else 0
+    return earliest <= age < threshold
+
+
+def judge_online(feature: Dict[str, Any]) -> Dict[str, Any]:
+    """A Meshtastic feature with ``is_online`` judged now from ``last_seen``.
+
+    Collectors cache features, so the flag they set ages; and a flag without a
+    heard time is no evidence, so it is dropped (unknown). Returns the feature
+    itself when nothing changes, a copy otherwise: the input is a cache entry.
+    Other networks pass through.
+    """
+    props = feature.get("properties") or {}
+    if props.get("network") != "meshtastic":
+        return feature
+    source = "meshmap" if props.get("source") == MESHMAP_SOURCE else "meshtastic"
+    online = is_node_online(props.get("last_seen"), source)
+    if props.get("is_online") is online:
+        return feature
+    props = {k: v for k, v in props.items() if k != "is_online"}
+    if online is not None:
+        props["is_online"] = online
+    return {**feature, "properties": props}
+
+
+def _with_fresher_hearing(
+    held: Dict[str, Any], other: Dict[str, Any]
+) -> Dict[str, Any]:
+    """*held*, carrying *other*'s heard time if that one is fresher.
+
+    Only for two records of one Meshtastic node. An impossible time never
+    wins and never blocks a valid one.
+    """
+    props, other_props = held["properties"], other["properties"]
+    if not props.get("network") == other_props.get("network") == "meshtastic":
+        return held
+    heard = heard_epoch(other_props.get("last_seen"))
+    if heard is None or heard <= (heard_epoch(props.get("last_seen")) or 0):
+        return held
+    props = {**props, "last_seen": other_props["last_seen"]}
+    if "last_heard" in props:  # mqtt_nodes.json carries both spellings
+        props["last_heard"] = props["last_seen"]
+    return judge_online({**held, "properties": props})
 
 
 # Default cap for HTTP bodies read from third-party/public endpoints.
@@ -348,20 +423,24 @@ def deduplicate_features(
     """Merge multiple feature lists, deduplicating by feature ID.
 
     Features are deduplicated by their ``properties.id`` field. The first
-    occurrence of each ID wins. Features without an ID are included
+    occurrence of each ID wins, except that a Meshtastic node keeps its
+    freshest heard time from any of them. Features without an ID are included
     unconditionally when *allow_no_id* is True.
     """
     result: List[Dict[str, Any]] = []
-    seen_ids: set = set()
+    index: Dict[Any, int] = {}
     for features in feature_lists:
         for feature in features:
             if feature is None:
                 continue
             fid = feature.get("properties", {}).get("id")
             if fid:
-                if fid not in seen_ids:
-                    seen_ids.add(fid)
+                if fid not in index:
+                    index[fid] = len(result)
                     result.append(feature)
+                else:
+                    at = index[fid]
+                    result[at] = _with_fresher_hearing(result[at], feature)
             elif allow_no_id:
                 result.append(feature)
     return result

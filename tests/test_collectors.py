@@ -108,7 +108,7 @@ class TestMeshtasticCollector:
         assert f["properties"]["is_online"] is True
 
         # Old lastHeard -> offline
-        sample_meshtastic_api_node["lastHeard"] = int(time.time()) - 2000
+        sample_meshtastic_api_node["lastHeard"] = int(time.time()) - 8000
         f = c._parse_api_node(sample_meshtastic_api_node)
         assert f["properties"]["is_online"] is False
 

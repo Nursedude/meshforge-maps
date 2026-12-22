@@ -558,7 +558,7 @@ class TestPerNetworkFreshness:
         assert fresh > 5
 
     def test_meshtastic_unchanged(self, scorer):
-        """Meshtastic nodes still use 5min/1h thresholds."""
+        """Meshtastic nodes: 5min fresh, stale at 2x the 2 h online window."""
         now = 10000.0
         props = {
             "last_seen": now - 600,  # 10min ago
@@ -566,7 +566,7 @@ class TestPerNetworkFreshness:
         }
         result = scorer.score_node("mt1", props, now=now)
         fresh = result.components["freshness"]["score"]
-        # 10min into (5min, 1h) = ~91% → ~18/20
+        # 10min into (5min, 4h) = ~98% → ~19.6/20
         assert fresh > 15
 
     def test_unknown_network_uses_defaults(self, scorer):

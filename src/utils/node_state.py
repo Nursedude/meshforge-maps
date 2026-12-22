@@ -30,6 +30,8 @@ from collections import deque
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional
 
+from ..collectors.base import ONLINE_THRESHOLDS
+
 logger = logging.getLogger(__name__)
 
 # Maximum heartbeats to retain per node (sliding window)
@@ -41,6 +43,8 @@ MAX_TRACKED_NODES = 5000
 # Default thresholds
 DEFAULT_EXPECTED_INTERVAL = 300    # 5 minutes — typical Meshtastic position broadcast
 DEFAULT_OFFLINE_THRESHOLD = 3600   # 1 hour — no heartbeat = offline
+# A Meshtastic node goes offline here when it does on the map
+MESHTASTIC_OFFLINE_THRESHOLD = ONLINE_THRESHOLDS["meshtastic"]
 DEFAULT_INTERMITTENT_RATIO = 0.5   # <50% of expected heartbeats = intermittent
 
 
@@ -57,7 +61,7 @@ class NodeStateEntry:
 
     __slots__ = (
         "node_id", "state", "heartbeats", "first_seen",
-        "last_seen", "transition_count", "last_transition",
+        "last_seen", "transition_count", "last_transition", "network",
     )
 
     def __init__(self, node_id: str, timestamp: float, max_window: int = MAX_HEARTBEAT_WINDOW):
@@ -68,6 +72,7 @@ class NodeStateEntry:
         self.last_seen = timestamp
         self.transition_count = 0
         self.last_transition = timestamp
+        self.network = ""
 
     def add_heartbeat(self, timestamp: float, max_window: int) -> None:
         self.heartbeats.append(timestamp)
@@ -141,13 +146,16 @@ class NodeStateTracker:
         self._total_transitions = 0
 
     def record_heartbeat(
-        self, node_id: str, timestamp: Optional[float] = None
+        self, node_id: str, timestamp: Optional[float] = None, network: str = ""
     ) -> tuple:
         """Record a heartbeat for a node and recompute its state.
 
         Args:
             node_id: The node identifier
             timestamp: Observation time (defaults to now)
+            network: The node's network. "meshtastic" nodes use the map's
+                online window, and a record older than one already counted
+                (or the same one, once offline) is not a new hearing.
 
         Returns:
             (old_state, new_state) tuple of NodeState values
@@ -163,10 +171,17 @@ class NodeStateTracker:
                 if len(self._nodes) >= self._max_nodes:
                     self._evict_oldest_locked()
                 entry = NodeStateEntry(node_id, timestamp, self._heartbeat_window)
+                entry.network = network
                 self._nodes[node_id] = entry
                 return (NodeState.NEW, NodeState.NEW)
 
             old_state = entry.state
+            entry.network = network or entry.network
+            if entry.network == "meshtastic" and (
+                timestamp < entry.last_seen
+                or (timestamp == entry.last_seen and old_state == NodeState.OFFLINE)
+            ):
+                return (old_state, old_state)
             entry.add_heartbeat(timestamp, self._heartbeat_window)
             new_state = self._classify(entry)
 
@@ -189,7 +204,7 @@ class NodeStateTracker:
     def check_offline(self, now: Optional[float] = None) -> List[str]:
         """Check all nodes for offline transitions.
 
-        Nodes not seen within offline_threshold are transitioned to OFFLINE.
+        Nodes not seen within their offline threshold are transitioned to OFFLINE.
         Returns list of node IDs that transitioned.
 
         Call this periodically (e.g., every minute) from a cleanup loop.
@@ -205,7 +220,7 @@ class NodeStateTracker:
                 if entry.state == NodeState.OFFLINE:
                     continue
                 age = now - entry.last_seen
-                if age > self._offline_threshold:
+                if age > self._threshold(entry):
                     old_state = entry.state
                     entry.state = NodeState.OFFLINE
                     entry.transition_count += 1
@@ -223,6 +238,16 @@ class NodeStateTracker:
                     logger.warning("State transition callback error: %s", e)
 
         return transitioned
+
+    def _threshold(self, entry: Optional[NodeStateEntry]) -> float:
+        if entry is not None and entry.network == "meshtastic":
+            return MESHTASTIC_OFFLINE_THRESHOLD
+        return self._offline_threshold
+
+    def offline_threshold_for(self, node_id: str) -> float:
+        """Seconds without a hearing before this node is offline."""
+        with self._lock:
+            return self._threshold(self._nodes.get(node_id))
 
     def get_node_state(self, node_id: str) -> Optional[NodeState]:
         """Get the current state of a specific node."""

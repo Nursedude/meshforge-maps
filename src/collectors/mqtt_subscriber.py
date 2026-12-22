@@ -29,6 +29,8 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
 
+from .base import ONLINE_THRESHOLDS
+
 logger = logging.getLogger(__name__)
 
 # MQTT broker defaults
@@ -43,8 +45,9 @@ PORTNUM_NEIGHBORINFO = 71
 PORTNUM_TRACEROUTE = 70
 PORTNUM_MAP_REPORT = 73
 
-# How long before a node is considered stale (seconds)
-NODE_STALE_THRESHOLD = 900  # 15 minutes (aligned with upstream OFFLINE_THRESHOLD)
+# How long before get_all_nodes() marks a node offline (seconds). It only
+# marks: a node leaves the store at NODE_REMOVE_THRESHOLD.
+NODE_STALE_THRESHOLD = ONLINE_THRESHOLDS["mqtt"]
 
 # How long before a node is removed from the store entirely (seconds)
 NODE_REMOVE_THRESHOLD = 259200  # 72 hours
@@ -75,6 +78,9 @@ _NODE_ROLE_CAP = 16
 # _ensure_node node-key gate).
 _MAX_NODE_KEY_LEN = 32
 
+# Ids that name no node: an unset ``from`` and the broadcast address.
+_NOBODY_IDS = ("!00000000", "!ffffffff")
+
 # Default Meshtastic LongFast channel AES key (well-known public PSK)
 # This is the expanded form of the 1-byte default PSK (AQ== / 0x01).
 # All Meshtastic devices ship with this key on the default channel.
@@ -99,6 +105,16 @@ _SILENT_ERRORS = [ValueError, TypeError, KeyError, AttributeError]
 if _ProtobufDecodeError is not None:
     _SILENT_ERRORS.append(_ProtobufDecodeError)
 _SILENT_ERRORS = tuple(_SILENT_ERRORS)
+
+
+def _wire_id(value: Any) -> Any:
+    """A node number as ``!xxxxxxxx``; "" for a number no node can have.
+
+    Anything else is returned as is, for the store's key check to judge.
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        return f"!{value:08x}" if 0 <= value <= 0xFFFFFFFF else ""
+    return value
 
 
 def _try_import_paho():
@@ -210,16 +226,27 @@ class MQTTNodeStore:
 
     def _key_ok(self, node_id: Any) -> bool:
         """True iff node_id is a plausible node-dict key. Refuses non-strings
-        (an attacker `sender` can be a dict/list) and oversize strings (the
-        OOM vector). Bumps the rejection witness on failure so a probe can
-        see refusals instead of a silent drop."""
-        if isinstance(node_id, str) and 0 < len(node_id) <= _MAX_NODE_KEY_LEN:
+        (an attacker `sender` can be a dict/list), oversize strings (the
+        OOM vector) and ids that name no node. Bumps the rejection witness on
+        failure so a probe can see refusals instead of a silent drop."""
+        if (isinstance(node_id, str) and 0 < len(node_id) <= _MAX_NODE_KEY_LEN
+                and node_id.lower() not in _NOBODY_IDS):
             return True
         self._rejected_keys += 1
         return False
 
+    def mark_heard(self, node_id: str) -> None:
+        """A packet FROM this node was just received. No effect on a node the
+        store does not hold: the update_* call that adds it marks it."""
+        with self._lock:
+            node = self._nodes.get(node_id)
+            if node is not None:
+                node["last_seen"] = int(time.time())
+
     def update_position(self, node_id: str, lat: float, lon: float,
-                        altitude: Optional[int] = None, timestamp: Optional[int] = None) -> None:
+                        altitude: Optional[int] = None, timestamp: Optional[int] = None,
+                        heard: bool = True) -> None:
+        """``heard=False``: the message does not say it came from this node."""
         if not self._key_ok(node_id):
             return
         evicted_id = None
@@ -231,8 +258,9 @@ class MQTTNodeStore:
             node["longitude"] = lon
             if altitude is not None:
                 node["altitude"] = altitude
-            node["last_seen"] = timestamp or int(time.time())
-            node["is_online"] = True
+            if heard:
+                node["last_seen"] = timestamp or int(time.time())
+                node["is_online"] = True
         # Invoke removal callback outside lock to prevent deadlock
         cb = self._on_node_removed
         if evicted_id and cb:
@@ -243,7 +271,7 @@ class MQTTNodeStore:
 
     def update_nodeinfo(self, node_id: str, long_name: str = "",
                         short_name: str = "", hw_model: str = "",
-                        role: str = "") -> None:
+                        role: str = "", heard: bool = True) -> None:
         # Cap untrusted broker strings at the store chokepoint so the NODEINFO
         # and JSON ingestion paths get the protection the MapReport path applies
         # inline — an oversize field would otherwise multiply across up to
@@ -264,7 +292,8 @@ class MQTTNodeStore:
                 node["hardware"] = hw_model
             if role:
                 node["role"] = role
-            node["last_seen"] = int(time.time())
+            if heard:
+                node["last_seen"] = int(time.time())
 
     def update_telemetry(self, node_id: str, battery: Optional[int] = None,
                          voltage: Optional[float] = None,
@@ -324,7 +353,7 @@ class MQTTNodeStore:
             return dict(node)
 
     def get_all_nodes(self) -> List[Dict[str, Any]]:
-        """Return all non-stale nodes with valid coordinates.
+        """Return all nodes with valid coordinates, stale ones marked offline.
 
         Returns copies of node dicts; does not mutate the store.
         """
@@ -795,7 +824,10 @@ class MQTTSubscriber:
             return
 
         packet = env.packet
-        from_node = f"!{packet.sender:08x}" if hasattr(packet, "sender") else f"!{getattr(packet, 'from', 0):08x}"
+        from_node = _wire_id(packet.sender if hasattr(packet, "sender")
+                             else getattr(packet, "from", 0))
+        if not self._store._key_ok(from_node):
+            return
 
         if hasattr(packet, "decoded") and packet.decoded:
             decoded = packet.decoded
@@ -806,6 +838,10 @@ class MQTTSubscriber:
         else:
             return
         portnum = decoded.portnum
+        if portnum:
+            # Any packet we can read, not only the types handled below (firmware
+            # NodeDB::updateFrom does the same). 0 = still encrypted.
+            self._store.mark_heard(from_node)
 
         if portnum == PORTNUM_POSITION:
             self._handle_position(from_node, decoded.payload)
@@ -1076,10 +1112,16 @@ class MQTTSubscriber:
         except (json.JSONDecodeError, UnicodeDecodeError):
             return
 
-        # JSON format from Meshtastic firmware
-        sender = data.get("sender", data.get("from", ""))
-        if isinstance(sender, int):
-            sender = f"!{sender:08x}"
+        # JSON format from Meshtastic firmware: `from` is the node the message
+        # came from, `sender` the gateway that uplinked it. Without `from` the
+        # sender is the only id there is, but that is no hearing of it.
+        origin = data.get("from")
+        heard = origin not in (None, "")
+        node_id = _wire_id(origin if heard else data.get("sender", ""))
+        if not self._store._key_ok(node_id):
+            return
+        if heard:
+            self._store.mark_heard(node_id)
 
         payload_data = data.get("payload", {})
         msg_type = data.get("type", "")
@@ -1092,14 +1134,16 @@ class MQTTSubscriber:
                 lon = lon_i / 1e7
                 if -90 <= lat <= 90 and -180 <= lon <= 180:
                     self._store.update_position(
-                        sender, lat, lon,
+                        node_id, lat, lon,
                         altitude=payload_data.get("altitude"),
+                        heard=heard,
                     )
 
         if msg_type == "nodeinfo":
             self._store.update_nodeinfo(
-                sender,
+                node_id,
                 long_name=payload_data.get("long_name", ""),
                 short_name=payload_data.get("short_name", ""),
                 hw_model=payload_data.get("hw_model", ""),
+                heard=heard,
             )

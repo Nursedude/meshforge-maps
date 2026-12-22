@@ -22,6 +22,8 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from ..collectors.base import HEARD_FUTURE_SKEW_S, ONLINE_THRESHOLDS
+
 logger = logging.getLogger(__name__)
 
 # Score component weights (max points)
@@ -46,20 +48,24 @@ SNR_POOR = -10.0
 # Hop distance scoring
 MAX_HOPS_SCORED = 7     # Beyond 7 hops = minimum score
 
-# Freshness thresholds (seconds) — defaults for Meshtastic
+# Freshness thresholds (seconds) — for a source not listed below
 FRESH_THRESHOLD = 300       # 5 min — full freshness score
 STALE_THRESHOLD = 3600      # 1 hour — zero freshness score
 
 # Per-network freshness thresholds (fresh_seconds, stale_seconds).
-# Aligned with ONLINE_THRESHOLDS in base.py — each network's "fresh"
-# matches its typical update interval, "stale" is 2x its online threshold.
+# "fresh" matches the network's typical update interval; "stale" is 2x its
+# ONLINE_THRESHOLDS entry, so an online node never scores zero freshness.
 FRESHNESS_THRESHOLDS = {
-    "meshtastic": (300, 3600),      # 5min fresh, 1h stale
-    "mqtt":       (300, 3600),      # same as meshtastic
-    "reticulum":  (900, 3600),      # 15min fresh, 1h stale
-    "aredn":      (1800, 7200),     # 30min fresh, 2h stale
-    "meshcore":   (1800, 7200),     # 30min fresh, 2h stale
-    "meshmap":    (3600, 14400),    # 1h fresh, 4h stale
+    network: (fresh, 2 * ONLINE_THRESHOLDS[network])
+    for network, fresh in {
+        "meshtastic": 300,      # 5min fresh
+        "mqtt": 300,
+        "mesh_client": 300,
+        "reticulum": 900,       # 15min fresh
+        "aredn": 1800,          # 30min fresh
+        "meshcore": 1800,       # 30min fresh
+        "meshmap": 3600,        # 1h fresh
+    }.items()
 }
 DEFAULT_FRESHNESS = (FRESH_THRESHOLD, STALE_THRESHOLD)
 
@@ -442,6 +448,8 @@ class NodeHealthScorer:
             return None
 
         age = now - last_seen
+        if age < -HEARD_FUTURE_SKEW_S and props.get("network") == "meshtastic":
+            return None  # not a time a node can have been heard at
         if age < 0:
             age = 0  # Clock skew protection
 

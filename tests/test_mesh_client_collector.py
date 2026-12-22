@@ -190,7 +190,9 @@ class TestMeshClientCollectorOnlineThreshold:
         assert "is_online" not in props
 
     def test_threshold_registered(self):
-        assert ONLINE_THRESHOLDS["mesh_client"] == 900
+        # Meshtastic nodes, so firmware's 2 h window (NUM_ONLINE_SECS), not the
+        # 15 min this source had as a file snapshot (operator 2026-12-21).
+        assert ONLINE_THRESHOLDS["mesh_client"] == 7200
 
 
 class TestToEpoch:

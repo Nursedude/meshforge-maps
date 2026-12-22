@@ -18,7 +18,18 @@ from typing import Any, Dict, List, Optional
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
-from .base import MESHFORGE_DATA_DIR, BaseCollector, bounded_read, is_node_online, make_feature, make_feature_collection, validate_coordinates
+from .base import (
+    MESHFORGE_DATA_DIR,
+    MESHMAP_SOURCE,
+    BaseCollector,
+    bounded_read,
+    deduplicate_features,
+    heard_epoch,
+    is_node_online,
+    make_feature,
+    make_feature_collection,
+    validate_coordinates,
+)
 from ..utils.connection_manager import ConnectionManager
 
 logger = logging.getLogger(__name__)
@@ -62,45 +73,20 @@ class MeshtasticCollector(BaseCollector):
         self._source_mode = source_mode
 
     def _fetch(self) -> Dict[str, Any]:
-        features: List[Dict[str, Any]] = []
-        seen_ids: set = set()
+        sources: List[List[Dict[str, Any]]] = []
 
         # Source 1: Local meshtasticd HTTP API (skipped in mqtt_only mode)
         if self._source_mode != "mqtt_only":
-            api_nodes = self._fetch_from_api()
-            for f in api_nodes:
-                fid = f["properties"].get("id")
-                if fid and fid not in seen_ids:
-                    seen_ids.add(fid)
-                    features.append(f)
+            sources.append(self._fetch_from_api())
 
-        # Source 2: Live MQTT subscriber (real-time nodes) (skipped in local_only mode)
+        # Skipped in local_only mode: live MQTT subscriber (real-time nodes),
+        # the MQTT subscriber cache file, the meshmap.net public API
         if self._source_mode != "local_only":
-            live_nodes = self._fetch_from_live_mqtt()
-            for f in live_nodes:
-                fid = f["properties"].get("id")
-                if fid and fid not in seen_ids:
-                    seen_ids.add(fid)
-                    features.append(f)
+            sources.append(self._fetch_from_live_mqtt())
+            sources.append(self._fetch_from_mqtt_cache())
+            sources.append(self._fetch_from_meshmap())
 
-        # Source 3: MQTT subscriber cache file (skipped in local_only mode)
-        if self._source_mode != "local_only":
-            mqtt_nodes = self._fetch_from_mqtt_cache()
-            for f in mqtt_nodes:
-                fid = f["properties"].get("id")
-                if fid and fid not in seen_ids:
-                    seen_ids.add(fid)
-                    features.append(f)
-
-        # Source 4: meshmap.net public API (skipped in local_only mode)
-        if self._source_mode != "local_only":
-            meshmap_nodes = self._fetch_from_meshmap()
-            for f in meshmap_nodes:
-                fid = f["properties"].get("id")
-                if fid and fid not in seen_ids:
-                    seen_ids.add(fid)
-                    features.append(f)
-
+        features = deduplicate_features(sources, allow_no_id=False)
         return make_feature_collection(features, self.source_name)
 
     def _fetch_from_api(self) -> List[Dict[str, Any]]:
@@ -264,7 +250,7 @@ class MeshtasticCollector(BaseCollector):
                 for f_item in data.get("features", []):
                     props = f_item.get("properties", {})
                     if props.get("network") == "meshtastic":
-                        features.append(f_item)
+                        features.append(self._normalize_cached_feature(f_item))
             elif isinstance(data, dict):
                 for node_id, node_data in data.items():
                     feature = self._parse_mqtt_node(node_id, node_data)
@@ -275,6 +261,23 @@ class MeshtasticCollector(BaseCollector):
         except (json.JSONDecodeError, OSError) as e:
             logger.debug("MQTT cache read failed: %s", e)
         return features
+
+    @staticmethod
+    def _normalize_cached_feature(feature: Dict[str, Any]) -> Dict[str, Any]:
+        """Judge a feature MeshForge wrote by when the node was heard.
+
+        Its ``is_online`` was judged at write time by another window, and its
+        ``last_seen`` is an age text that also counts mentions; the heard time
+        is ``last_heard`` (epoch, None = never heard).
+        """
+        props = dict(feature["properties"])
+        heard = heard_epoch(props.get("last_heard", props.get("last_seen")))
+        props.pop("last_seen", None)
+        props.pop("is_online", None)
+        if heard is not None:
+            props["last_seen"] = heard
+            props["is_online"] = is_node_online(heard, "mqtt")
+        return {**feature, "properties": props}
 
     def _parse_mqtt_node(
         self, node_id: str, node: Dict[str, Any]
@@ -403,5 +406,5 @@ class MeshtasticCollector(BaseCollector):
             region=node.get("region", ""),
             modem_preset=node.get("modemPreset", ""),
             num_online_nodes=node.get("onlineLocalNodes"),
-            source="meshmap.net",
+            source=MESHMAP_SOURCE,
         )

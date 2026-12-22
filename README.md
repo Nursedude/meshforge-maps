@@ -262,7 +262,7 @@ Each node receives a composite health score (0-100) computed from available tele
 |-----------|--------|--------|---------|
 | **Battery** | 0-25 | Battery %, voltage | Linear: 20% = 0, 80% = full; 3.0V = 0, 3.7V = full |
 | **Signal** | 0-25 | SNR (dB), hop count | Linear: -10dB = 0, 8dB = full; 7 hops = 0, 0 hops = full |
-| **Freshness** | 0-20 | Last seen timestamp | Linear: 1hr ago = 0, 5min ago = full |
+| **Freshness** | 0-20 | Last seen timestamp | Linear, per network. Meshtastic: 5min ago = full, 4h ago = 0 (0 is always at 2x the online window) |
 | **Reliability** | 0-15 | Connectivity state | Stable = 15, new = 10.5, intermittent = 4.5, offline = 0 |
 | **Congestion** | 0-15 | Channel util %, TX air time | Inverted linear: 75% = 0, 25% = full |
 
@@ -737,6 +737,7 @@ The HTTP and WebSocket servers bind to **127.0.0.1** (localhost) by default. Cha
 
 - **Bounded HTTP reads.** Every outbound HTTP body in every collector is read through `bounded_read(resp, max_bytes=...)` from `src/collectors/base.py` (10 MB default cap); the PyPI `/api/dependencies` fetch is capped at 2 MB. A compromised mirror, trusted-but-misbehaving endpoint, or on-path attacker cannot exhaust server RAM.
 - **Clock-skew-resistant presence.** `is_node_online()` rejects negative ages, so a hostile broker cannot forge a future `last_heard` to pin nodes "online" indefinitely.
+- **One online window per network.** `ONLINE_THRESHOLDS` in `src/collectors/base.py` is the single table: Meshtastic 2 h (firmware `NUM_ONLINE_SECS`), whichever path the node came by; Reticulum 30 min, AREDN 60 min, MeshCore 60 min, meshmap.net 2 h. The health score and the MQTT store derive from it, and so do the connectivity state and the `node_offline` alert for Meshtastic nodes (other networks: 1 h).
 - **Untrusted broker strings are truncated.** MapReport fields (`long_name`, `firmware_version`, `region`, `modem_preset`, `hw_model`, `role`) are capped per-field before being persisted to the node store.
 - **WebSocket limits per RFC 6455.** Control frames (ping/pong/close) are capped at 125 bytes; data frames at 1 MB. The library client sets `open_timeout=10` so a stalled upgrade cannot hang indefinitely.
 - **TUI stderr log.** Opened with `O_NOFOLLOW` + mode `0o600` (library output can leak MQTT credentials). Close is deferred if a background thread is still writing, so shutdown cannot produce "I/O on closed file" in that thread.
@@ -865,7 +866,7 @@ Any pytest failure posts an extracted summary as a comment on the PR (via `tee /
 
 ### Testing Status
 
-This project is in **beta**. The unit test suite (~1,200 tests across <!--STAT:testfiles-->51<!--/STAT--> test files) covers internal logic extensively, but many features have not been validated against live production meshes. Areas that need real-world testing:
+This project is in **beta**. The unit test suite (~1,200 tests across <!--STAT:testfiles-->52<!--/STAT--> test files) covers internal logic extensively, but many features have not been validated against live production meshes. Areas that need real-world testing:
 
 | Area | Unit Tested | Live Tested | Notes |
 |------|:-----------:|:-----------:|-------|

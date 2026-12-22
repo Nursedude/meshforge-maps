@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .aredn_collector import AREDNCollector
 from .base import (
-    deduplicate_features, make_feature_collection, make_geometry_feature,
+    deduplicate_features, judge_online, make_feature_collection, make_geometry_feature,
     make_link_feature, normalize_bboxes, point_in_region,
 )
 from .hamclock_collector import HamClockCollector
@@ -182,7 +182,8 @@ class DataAggregator:
 
         # Mesh-client GeoJSON snapshot ingest (issue #78). Opt-in; placed after
         # meshtastic so a node present in both feeds keeps the live broker copy
-        # (deduplicate_features is first-by-id, and these share node ids).
+        # (deduplicate_features is first-by-id, and these share node ids), with
+        # the fresher heard time of the two.
         if config.get("enable_mesh_client", False):
             self._collectors["mesh_client"] = MeshClientCollector(
                 path=config.get("mesh_client_path", "/var/lib/meshforge/nodes.geojson"),
@@ -328,7 +329,10 @@ class DataAggregator:
                     logger.error("Collector %s failed: %s", name, e)
                     source_counts[name] = 0
 
-            all_features = deduplicate_features(per_source_features, allow_no_id=True)
+            all_features = [
+                judge_online(f)
+                for f in deduplicate_features(per_source_features, allow_no_id=True)
+            ]
             if self._region_bboxes or self._region_polygons:
                 before = len(all_features)
                 kept: List[Dict[str, Any]] = []
@@ -423,7 +427,8 @@ class DataAggregator:
         collector = self._collectors.get(source_name)
         if not collector:
             return make_feature_collection([], source_name)
-        return collector.collect()
+        fc = collector.collect()
+        return {**fc, "features": [judge_online(f) for f in fc.get("features", [])]}
 
     def get_topology_links(self) -> List[Dict[str, Any]]:
         """Get topology link data from MQTT subscriber and AREDN LQM."""

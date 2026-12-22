@@ -27,7 +27,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from .collectors.aggregator import DataAggregator
-from .collectors.base import point_in_bboxes, validate_node_id
+from .collectors.base import heard_epoch, point_in_bboxes, validate_node_id
 from .utils.alert_engine import Alert, AlertEngine
 from .utils.analytics import HistoricalAnalytics
 from .utils.config import (
@@ -2047,7 +2047,8 @@ class MapServer:
         """Feed any node event as a heartbeat to the state tracker."""
         if not self._node_state or not isinstance(event, NodeEvent):
             return
-        self._node_state.record_heartbeat(event.node_id)
+        # Every NodeEvent comes from the Meshtastic MQTT subscriber
+        self._node_state.record_heartbeat(event.node_id, network="meshtastic")
 
     def _handle_telemetry_for_alerts(self, event: Event) -> None:
         """Evaluate alert rules against incoming telemetry data.
@@ -2102,6 +2103,7 @@ class MapServer:
                 last_seen = info.get("last_seen", 0)
                 alert = self._alert_engine.evaluate_offline(
                     node_id, last_seen=last_seen,
+                    offline_threshold=self._node_state.offline_threshold_for(node_id),
                 )
                 if alert:
                     self._publish_alert_event(alert)
@@ -2137,11 +2139,14 @@ class MapServer:
                 for f in features:
                     fp = f.get("properties", {})
                     node_id = fp.get("id")
+                    network = fp.get("network", "")
                     ls = fp.get("last_seen")
+                    if network == "meshtastic":
+                        ls = heard_epoch(ls)
                     if node_id and ls:
                         try:
                             self._node_state.record_heartbeat(
-                                node_id, timestamp=float(ls),
+                                node_id, timestamp=float(ls), network=network,
                             )
                             hb_count += 1
                         except (ValueError, TypeError):
