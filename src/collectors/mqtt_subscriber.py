@@ -142,6 +142,20 @@ def _try_import_meshtastic():
         return None
 
 
+def _sent(msg: Any, field: str) -> Any:
+    """A protobuf field's value, or None when the node did not send it.
+
+    An unset optional field reads as 0. A field with no presence bit (older
+    schema, all of local_stats) cannot say, so its value is used as it is.
+    """
+    try:
+        if not msg.HasField(field):
+            return None
+    except ValueError:    # no presence bit, or not in this schema
+        pass
+    return getattr(msg, field, None)
+
+
 def _safe_float(value: Any, low: float, high: float) -> Optional[float]:
     """Validate and clamp a numeric value to a range. Returns None if invalid."""
     if value is None:
@@ -961,13 +975,13 @@ class MQTTSubscriber:
         if telem.HasField("device_metrics"):
             dm = telem.device_metrics
             # 101 = powered or full. Refusing it kept the last percent on screen.
-            battery = _safe_int(dm.battery_level, 0, 101)
-            voltage = _safe_float(dm.voltage, 0.0, 100.0)
+            battery = _safe_int(_sent(dm, "battery_level"), 0, 101)
+            voltage = _safe_float(_sent(dm, "voltage"), 0.0, 100.0)
             channel_util = _safe_float(
-                getattr(dm, "channel_utilization", None), 0.0, 100.0
+                _sent(dm, "channel_utilization"), 0.0, 100.0
             )
             air_util_tx = _safe_float(
-                getattr(dm, "air_util_tx", None), 0.0, 100.0
+                _sent(dm, "air_util_tx"), 0.0, 100.0
             )
             self._store.update_telemetry(
                 node_id,
@@ -981,33 +995,33 @@ class MQTTSubscriber:
         if telem.HasField("environment_metrics"):
             em = telem.environment_metrics
             temperature = _safe_float(
-                getattr(em, "temperature", None), -100.0, 200.0
+                _sent(em, "temperature"), -100.0, 200.0
             )
             humidity = _safe_float(
-                getattr(em, "relative_humidity", None), 0.0, 100.0
+                _sent(em, "relative_humidity"), 0.0, 100.0
             )
             pressure = _safe_float(
-                getattr(em, "barometric_pressure", None), 0.0, 2000.0
+                _sent(em, "barometric_pressure"), 0.0, 2000.0
             )
-            iaq = _safe_int(getattr(em, "iaq", None), 0, 500)
+            iaq = _safe_int(_sent(em, "iaq"), 0, 500)
             self._store.update_telemetry(
                 node_id,
                 temperature=temperature,
                 humidity=humidity,
                 pressure=pressure,
                 iaq=iaq,
-                wind_direction=_safe_int(getattr(em, "wind_direction", None), 0, 360),
-                wind_speed=_safe_float(getattr(em, "wind_speed", None), 0.0, 200.0),
-                wind_gust=_safe_float(getattr(em, "wind_gust", None), 0.0, 200.0),
-                wind_lull=_safe_float(getattr(em, "wind_lull", None), 0.0, 200.0),
-                rainfall_1h=_safe_float(getattr(em, "rainfall_1h", None), 0.0, 500.0),
-                rainfall_24h=_safe_float(getattr(em, "rainfall_24h", None), 0.0, 2000.0),
-                soil_moisture=_safe_float(getattr(em, "soil_moisture", None), 0.0, 100.0),
-                soil_temperature=_safe_float(getattr(em, "soil_temperature", None), -50.0, 100.0),
-                lux=_safe_float(getattr(em, "lux", None), 0.0, 200000.0),
-                uv_lux=_safe_float(getattr(em, "uv_lux", None), 0.0, 100000.0),
-                radiation=_safe_float(getattr(em, "radiation", None), 0.0, 100000.0),
-                distance=_safe_float(getattr(em, "distance", None), 0.0, 100000.0),
+                wind_direction=_safe_int(_sent(em, "wind_direction"), 0, 360),
+                wind_speed=_safe_float(_sent(em, "wind_speed"), 0.0, 200.0),
+                wind_gust=_safe_float(_sent(em, "wind_gust"), 0.0, 200.0),
+                wind_lull=_safe_float(_sent(em, "wind_lull"), 0.0, 200.0),
+                rainfall_1h=_safe_float(_sent(em, "rainfall_1h"), 0.0, 500.0),
+                rainfall_24h=_safe_float(_sent(em, "rainfall_24h"), 0.0, 2000.0),
+                soil_moisture=_safe_float(_sent(em, "soil_moisture"), 0.0, 100.0),
+                soil_temperature=_safe_float(_sent(em, "soil_temperature"), -50.0, 100.0),
+                lux=_safe_float(_sent(em, "lux"), 0.0, 200000.0),
+                uv_lux=_safe_float(_sent(em, "uv_lux"), 0.0, 100000.0),
+                radiation=_safe_float(_sent(em, "radiation"), 0.0, 100000.0),
+                distance=_safe_float(_sent(em, "distance"), 0.0, 100000.0),
             )
 
         # Air quality sensors (PM2.5, PM10, CO2, VOC, NOx)
@@ -1015,15 +1029,15 @@ class MQTTSubscriber:
             aq = telem.air_quality_metrics
             self._store.update_telemetry(
                 node_id,
-                pm10_standard=_safe_int(getattr(aq, "pm10_standard", None), 0, 10000),
-                pm25_standard=_safe_int(getattr(aq, "pm25_standard", None), 0, 10000),
-                pm100_standard=_safe_int(getattr(aq, "pm100_standard", None), 0, 10000),
-                pm10_environmental=_safe_int(getattr(aq, "pm10_environmental", None), 0, 10000),
-                pm25_environmental=_safe_int(getattr(aq, "pm25_environmental", None), 0, 10000),
-                pm100_environmental=_safe_int(getattr(aq, "pm100_environmental", None), 0, 10000),
-                co2=_safe_int(getattr(aq, "co2", None), 0, 40000),
-                pm_voc_idx=_safe_float(getattr(aq, "pm_voc_idx", None), 0.0, 500.0),
-                pm_nox_idx=_safe_float(getattr(aq, "pm_nox_idx", None), 0.0, 500.0),
+                pm10_standard=_safe_int(_sent(aq, "pm10_standard"), 0, 10000),
+                pm25_standard=_safe_int(_sent(aq, "pm25_standard"), 0, 10000),
+                pm100_standard=_safe_int(_sent(aq, "pm100_standard"), 0, 10000),
+                pm10_environmental=_safe_int(_sent(aq, "pm10_environmental"), 0, 10000),
+                pm25_environmental=_safe_int(_sent(aq, "pm25_environmental"), 0, 10000),
+                pm100_environmental=_safe_int(_sent(aq, "pm100_environmental"), 0, 10000),
+                co2=_safe_int(_sent(aq, "co2"), 0, 40000),
+                pm_voc_idx=_safe_float(_sent(aq, "pm_voc_idx"), 0.0, 500.0),
+                pm_nox_idx=_safe_float(_sent(aq, "pm_nox_idx"), 0.0, 500.0),
             )
 
         # Health sensors (heart rate, SpO2, body temperature)
@@ -1031,10 +1045,10 @@ class MQTTSubscriber:
             hm = telem.health_metrics
             self._store.update_telemetry(
                 node_id,
-                heart_bpm=_safe_int(getattr(hm, "heart_bpm", None), 0, 300),
-                spo2=_safe_int(getattr(hm, "spO2", None), 0, 100),
+                heart_bpm=_safe_int(_sent(hm, "heart_bpm"), 0, 300),
+                spo2=_safe_int(_sent(hm, "spO2"), 0, 100),
                 body_temperature=_safe_float(
-                    getattr(hm, "temperature", None), 20.0, 50.0
+                    _sent(hm, "temperature"), 20.0, 50.0
                 ),
             )
 
@@ -1043,12 +1057,12 @@ class MQTTSubscriber:
             pm = telem.power_metrics
             self._store.update_telemetry(
                 node_id,
-                power_ch1_voltage=_safe_float(getattr(pm, "ch1_voltage", None), 0.0, 1000.0),
-                power_ch1_current=_safe_float(getattr(pm, "ch1_current", None), -1000.0, 1000.0),
-                power_ch2_voltage=_safe_float(getattr(pm, "ch2_voltage", None), 0.0, 1000.0),
-                power_ch2_current=_safe_float(getattr(pm, "ch2_current", None), -1000.0, 1000.0),
-                power_ch3_voltage=_safe_float(getattr(pm, "ch3_voltage", None), 0.0, 1000.0),
-                power_ch3_current=_safe_float(getattr(pm, "ch3_current", None), -1000.0, 1000.0),
+                power_ch1_voltage=_safe_float(_sent(pm, "ch1_voltage"), 0.0, 1000.0),
+                power_ch1_current=_safe_float(_sent(pm, "ch1_current"), -1000.0, 1000.0),
+                power_ch2_voltage=_safe_float(_sent(pm, "ch2_voltage"), 0.0, 1000.0),
+                power_ch2_current=_safe_float(_sent(pm, "ch2_current"), -1000.0, 1000.0),
+                power_ch3_voltage=_safe_float(_sent(pm, "ch3_voltage"), 0.0, 1000.0),
+                power_ch3_current=_safe_float(_sent(pm, "ch3_current"), -1000.0, 1000.0),
             )
 
         # Local device stats (packet counters, noise floor)
@@ -1056,13 +1070,13 @@ class MQTTSubscriber:
             ls = telem.local_stats
             self._store.update_telemetry(
                 node_id,
-                device_uptime=_safe_int(getattr(ls, "uptime_seconds", None), 0, 2**31),
-                num_packets_tx=_safe_int(getattr(ls, "num_packets_tx", None), 0, 2**31),
-                num_packets_rx=_safe_int(getattr(ls, "num_packets_rx", None), 0, 2**31),
-                num_packets_rx_bad=_safe_int(getattr(ls, "num_packets_rx_bad", None), 0, 2**31),
-                num_online_nodes=_safe_int(getattr(ls, "num_online_nodes", None), 0, 100000),
-                num_total_nodes=_safe_int(getattr(ls, "num_total_nodes", None), 0, 100000),
-                noise_floor=_safe_float(getattr(ls, "noise_floor", None), -200.0, 0.0),
+                device_uptime=_safe_int(_sent(ls, "uptime_seconds"), 0, 2**31),
+                num_packets_tx=_safe_int(_sent(ls, "num_packets_tx"), 0, 2**31),
+                num_packets_rx=_safe_int(_sent(ls, "num_packets_rx"), 0, 2**31),
+                num_packets_rx_bad=_safe_int(_sent(ls, "num_packets_rx_bad"), 0, 2**31),
+                num_online_nodes=_safe_int(_sent(ls, "num_online_nodes"), 0, 100000),
+                num_total_nodes=_safe_int(_sent(ls, "num_total_nodes"), 0, 100000),
+                noise_floor=_safe_float(_sent(ls, "noise_floor"), -200.0, 0.0),
             )
 
         # Host system metrics (for Linux/Pi-based nodes)
@@ -1070,8 +1084,8 @@ class MQTTSubscriber:
             hom = telem.host_metrics
             self._store.update_telemetry(
                 node_id,
-                host_uptime=_safe_int(getattr(hom, "uptime_seconds", None), 0, 2**31),
-                host_freemem=_safe_int(getattr(hom, "freemem_bytes", None), 0, 2**40),
+                host_uptime=_safe_int(_sent(hom, "uptime_seconds"), 0, 2**31),
+                host_freemem=_safe_int(_sent(hom, "freemem_bytes"), 0, 2**40),
             )
 
         self._notify_update(node_id, "telemetry")
@@ -1174,11 +1188,11 @@ class MQTTSubscriber:
                         heard=heard,
                     )
 
-        if msg_type == "nodeinfo":
+        if msg_type == "nodeinfo":    # firmware sends longname / shortname / hardware
             self._store.update_nodeinfo(
                 node_id,
-                long_name=payload_data.get("long_name", ""),
-                short_name=payload_data.get("short_name", ""),
-                hw_model=payload_data.get("hw_model", ""),
+                long_name=payload_data.get("longname") or payload_data.get("long_name", ""),
+                short_name=payload_data.get("shortname") or payload_data.get("short_name", ""),
+                hw_model=payload_data.get("hardware") or payload_data.get("hw_model", ""),
                 heard=heard,
             )
